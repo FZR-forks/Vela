@@ -332,7 +332,9 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
   another to draw that one.
 - When several lines make the same ride, each shows in its own color behind the sign of its
   network: the S-Bahn's S, the U-Bahn's U, the Underground's roundel, or the vehicle's icon.
-- Open a trip for each leg's stops, times, alerts and fare.
+- Tap a trip to open its route detail view: a vertical timeline with dotted walks, colored bars for
+  each ride with its network badge, expandable stops along the bar, live departure times, alerts,
+  fare and a Start button at the bottom.
 - A trip on the map stands alone: its lines with their badges, the names of its stops and the place
   you are going to, with places, other stops and cameras out of the way.
 - One menu for Leave now, Depart at, Arrive by and Last available, and one for preferred vehicles,
