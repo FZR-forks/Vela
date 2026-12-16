@@ -2644,7 +2644,7 @@ private fun displayedPlaces(state: MapUiState): List<Place> = when {
  *  replay own the map. Used by BOTH the marker upload and the tap handler, so the
  *  AMBIENT_INDEX_PROP a tap reports always indexes THIS list. */
 private fun ambientShownOf(state: MapUiState): List<Place> =
-    if (state.results.isEmpty() && !state.navigating && !state.replaying && state.activeRoute == null) {
+    if (!transitTripUp(state) && state.results.isEmpty() && !state.navigating && !state.replaying && state.activeRoute == null) {
         val sel = state.selected
         val shown = if (sel == null) state.ambientPois else state.ambientPois.filterNot {
             it.name.equals(sel.name, ignoreCase = true) && it.location.distanceTo(sel.location) < 150.0
@@ -2654,6 +2654,14 @@ private fun ambientShownOf(state: MapUiState): List<Place> =
     } else {
         emptyList()
     }
+
+/** A transit trip owns the map: picked in the chooser, or guided. Like a drive's route preview it
+ *  stands alone, and the drive's own marks (signals, cameras) and the other lines go too. */
+private fun transitTripUp(state: MapUiState): Boolean = state.transitNav != null ||
+    (
+        state.directionsOpen && !state.navigating && !state.replaying && state.transitPreview != null &&
+            state.travelMode == app.vela.core.model.TravelMode.TRANSIT
+        )
 
 // The layer's icon size and collision order read the prominence each place was PAINTED with, the
 // same value the view model ranked and capped on (AmbientStability), so a refined pool cannot
@@ -3774,6 +3782,7 @@ private fun MapSurface(
     // orange and red read as traffic (user 2026-10-02).
     val nonTransitRouteUp = (state.directionsOpen || state.navigating) &&
         state.travelMode != app.vela.core.model.TravelMode.TRANSIT && state.activeRoute != null
+    val transitTrip = transitTripUp(state)
     VelaMapView(
         styleUri = mapStyleUri,
         myLocation = state.myLocation,
@@ -3935,12 +3944,12 @@ private fun MapSurface(
         // DirectionsParser.parseTrafficSpans); the whole-map overlay stays off unless
         // the user explicitly enables it in Settings → Map.
         trafficOn = Traffic.on.value,
-        transitOn = app.vela.ui.TransitLayer.on.value && !nonTransitRouteUp,
+        transitOn = app.vela.ui.TransitLayer.on.value && !nonTransitRouteUp && !transitTrip,
         transitMetro = app.vela.ui.TransitLayer.metro.value,
         transitTrains = app.vela.ui.TransitLayer.trains.value,
         // Off while a non-transit route is on screen (chooser or drive): in a big city the colored
         // rail lines buried the route, and their orange and red read as traffic (user 2026-10-02).
-        transitLines = if (nonTransitRouteUp) emptyList() else state.transitLines,
+        transitLines = if (nonTransitRouteUp || transitTrip) emptyList() else state.transitLines,
         satelliteOn = app.vela.ui.SatelliteLayer.on.value,
         satDeep = state.satDeep,
         topographyOn = app.vela.ui.Topography.on.value,
@@ -4031,9 +4040,9 @@ private fun MapSurface(
         onRoadLimitKmh = vm::onOverlayRoadLimit,
         speedOverlayOn = speedOverlayArmed, // motion-armed with hysteresis - NEVER on the parked browse map
 
-        trafficControls = state.trafficControls,
-        flockCameras = state.flockCameras,
-        speedCameras = state.speedCameras,
+        trafficControls = if (transitTrip) emptyList() else state.trafficControls,
+        flockCameras = if (transitTrip) emptyList() else state.flockCameras,
+        speedCameras = if (transitTrip) emptyList() else state.speedCameras,
         // Hide the tapped stop's own badge while it is selected - the red selected-place pin
         // drops at the same coordinate and the two bus glyphs stacked read as a glitch
         // (user 2026-07-13). Structural list equality keeps the identity gate quiet.
