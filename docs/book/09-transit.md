@@ -462,8 +462,13 @@ The address is the calibration field `transitPageUrl`.
 - The vehicle type comes from icon file names only, because a stop name can contain "bus". Where
   a leg has only an operator icon, as in Japan, its path decides: JR and the lettered lines are
   trains, a `metro` or `subway` operator is a subway.
-- Interchangeable lines on one direct ride (S1, S11, S12) merge into one badge, so the trip does
-  not read as two transfers.
+- Interchangeable lines on one direct ride (S1, S11, S12) are one badge with each line in its own
+  color, so the trip does not read as two transfers. The reply marks them: entry 10 between two
+  lines means "or", entry 9 means a change. Where the choice is between kinds of train, a regional
+  train or the S-Bahn, each kind has its own mark and badge. The mark is the network's own sign
+  (the S-Bahn's S, the Underground's roundel, New York's line bullets), loaded from the address in
+  the reply, and Vela's glyph for a vehicle without one. A folded card keeps to one row and leaves
+  out the lines that do not fit, the way Google Maps does. The opened card lists all of them.
 
 A walk leg's steps come from the walk router when the leg is opened.
 

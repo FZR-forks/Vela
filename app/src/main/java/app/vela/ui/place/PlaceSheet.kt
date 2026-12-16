@@ -162,6 +162,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 // D-pad-only operation (docs/dpad.md) — one import block so upstream merges stay clean.
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -215,6 +216,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.IntOffset
@@ -2725,22 +2727,7 @@ private fun TransitRow(t: TransitItinerary, nowSec: Long, ink: Color, dim: Color
                 }
             }
             if (t.lines.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    t.lines.take(4).forEachIndexed { i, line ->
-                        if (i > 0) Icon(
-                            Sym.ChevronRight,
-                            contentDescription = null,
-                            tint = dim,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        LinePill(line)
-                    }
-                    // More rides than fit: say how many, so the card never reads as the whole trip.
-                    if (t.lines.size > 4) Text("+${t.lines.size - 4}", style = MaterialTheme.typography.labelMedium, color = dim)
-                }
+                TripLines(t.lines, dim, all = expanded)
             }
             val sub = listOfNotNull(t.frequencyText?.let { stringResource(R.string.place_every, it) }, t.distanceText, t.agency).joinToString("  ·  ")
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = dim)
@@ -2854,10 +2841,10 @@ private fun TransitStepRow(s: TransitStep, ink: Color, dim: Color, onWalkDirecti
     val lineColor = parseHexColor(line.colorHex) ?: if (s.mode == TransitMode.BIKE_SHARE) bikeShareTeal() else dim
     var stopsOpen by remember { mutableStateOf(false) }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-        Icon(transitModeIcon(s.mode), null, tint = lineColor, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+        TransitMark(line, lineColor, 18.dp, Modifier.padding(top = 2.dp))
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LinePill(line)
+                LinePill(line, mark = false)
                 s.headsign?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2) }
                 if (s.rental?.electric == true) {
                     Text(stringResource(R.string.place_bike_share_ebike), style = MaterialTheme.typography.labelMedium, color = dim)
@@ -3440,7 +3427,7 @@ private fun BikeShareTripCard(t: TransitItinerary, selected: Boolean, ink: Color
 
 /** The bike-share accent: the stations' badge and the map's cycleways ([app.vela.ui.map.BikeShareMapLayer]). */
 @Composable
-private fun bikeShareTeal(): Color =
+internal fun bikeShareTeal(): Color =
     Color(if (isAppInDarkTheme()) app.vela.ui.map.BikeShareMapLayer.FILL_DARK else app.vela.ui.map.BikeShareMapLayer.FILL_LIGHT)
 
 /** The Bike tab's "Bike share" chip (SPEC 8, Bike share in directions): flips
@@ -3555,32 +3542,7 @@ private fun BikeShareTripSummary(t: TransitItinerary, dim: Color) {
     }
 }
 
-/** A color-filled line badge (e.g. a blue "Amtrak Thruway"), mirroring Google's
- *  transit pills; falls back to the theme primary when no color is supplied, and a bike-share
- *  system to the bike-share teal. A color that would melt into the sheet (a white line on the
- *  light sheet) keeps its fill and gets a thin outline ([BadgeContrast]). */
-@Composable
-private fun LinePill(line: TransitLine) {
-    val fallback = if (line.mode == TransitMode.BIKE_SHARE) bikeShareTeal() else MaterialTheme.colorScheme.primary
-    val bg = parseHexColor(line.colorHex) ?: fallback
-    val fg = parseHexColor(line.textColorHex) ?: if (bg.luminance() > 0.5f) Color(0xFF202124) else Color.White
-    val dark = isAppInDarkTheme()
-    val shape = RoundedCornerShape(6.dp)
-    Row(
-        Modifier
-            .clip(shape)
-            .background(bg)
-            .then(if (BadgeContrast.needsOutline(bg, dark)) Modifier.border(1.dp, app.vela.ui.SheetPalette.dim(dark).copy(alpha = 0.7f), shape) else Modifier)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(transitModeIcon(line.mode), contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
-        Text(line.name, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
-    }
-}
-
-private fun transitModeIcon(mode: TransitMode) = when (mode) {
+internal fun transitModeIcon(mode: TransitMode) = when (mode) {
     TransitMode.BUS -> Sym.DirectionsBus
     TransitMode.TRAM -> Sym.Tram
     TransitMode.SUBWAY -> Sym.DirectionsSubway
@@ -3592,7 +3554,7 @@ private fun transitModeIcon(mode: TransitMode) = when (mode) {
 }
 
 /** Parse a CSS hex color ("#rrggbb" / "#rgb"); null if absent/malformed. */
-private fun parseHexColor(hex: String?): Color? {
+internal fun parseHexColor(hex: String?): Color? {
     val h = hex?.trim()?.removePrefix("#") ?: return null
     return runCatching {
         when (h.length) {

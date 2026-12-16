@@ -330,6 +330,8 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
   delays.
 - The best trip is picked and drawn on the map along its real track as soon as the list is in. Tap
   another to draw that one.
+- When several lines make the same ride, each shows in its own color behind the sign of its
+  network: the S-Bahn's S, the U-Bahn's U, the Underground's roundel, or the vehicle's icon.
 - Open a trip for each leg's stops, times, alerts and fare.
 - A trip on the map stands alone: its lines with their badges, the names of its stops and the place
   you are going to, with places, other stops and cameras out of the way.
