@@ -6204,7 +6204,9 @@ Density is decided by rank, not by collision. The named numbers are dials (11.5)
   Google's extras lose collision to the open icons.
 - Route preview: the basemap tiers, the open layer, transit icons, stop badges and saved pins
   all hide. The destination draws as its own pin with its name; the flag pin marks only a trip
-  ending at "your location".
+  ending at "your location". A transit trip on the map, picked in the chooser or guided, hides the
+  same (`applyData`'s `previewing`), and the Google places, the traffic controls, the plate and
+  speed cameras and the highlighted lines of other routes with them (`transitTripUp`).
 - Drive navigation: the open layer is fuel only, with no dots, hidden for the first
   `NAV_PLACES_HOLD_MS` (7 s). With "Tap places while driving" on it shows `fuel` and `food` with
   `frank` <= `NAV_DRIVE_BLOCK_TOP` (2).
@@ -9550,6 +9552,14 @@ OpenStreetMap's own station objects decide.
   card picks that trip and folds the one open before; folding a card keeps it picked. While the
   list loads the camera frames the trip's own points (start, stops, destination). With the Google-style picker on, the transit
   tab keeps the classic body under the picker's header.
+- The drawn trip names its stops (`vela-transit-prev-names`) and carries each ride's line name on a
+  pill in the line's color at the middle of its path (`vela-transit-prev-badges`), both placed
+  before every other label (`MapLayerOrder.transitTrip`). The stops to get on and off at are named
+  at every zoom, the ones a ride passes from z12 for rail and z14 for a bus
+  (`TRANSIT_PREV_PASS_RAIL_ZOOM`, `TRANSIT_PREV_PASS_BUS_ZOOM`). Rail names place before bus names.
+  Two stops of one name within `TRANSIT_PREV_SAME_STOP_M` (400 m) share a label: a transfer. A
+  name goes on the side of its stop toward the middle of the trip (`vela-transit-prev-names-e` for
+  the right half), since the camera frames the trip and a name pointing out of it is cut off.
 - The preview draws a ride along its real path where one is known, else straight lines through
   its stops. Paths are looked up when a trip is picked (at most five rides, never offline or on
   a constrained link) and held in `ui/map/TransitShapes`. `Transitous.legShape` takes the open

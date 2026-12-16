@@ -517,6 +517,10 @@ opening another card moves the pick there.
 The picked trip draws its rides in the agency's color (blue when there is none), its stops as
 ringed white dots and its walks as dotted gray links, under the map labels. A bike-share ride
 draws along its own path, teal when its system gives no color, with dots at its two stations.
+Each ride has its line's badge at its middle. The stops where you get on, change and get off are
+named at every zoom, and the stops a train passes join them from zoom 12, a bus's from zoom 14.
+Everything else steps aside while a trip is drawn, in the chooser and during its guidance: places,
+other stops, signals, cameras and the highlighted lines of other routes.
 The camera frames the picked trip's legs, and the trip's own ends while the list loads. In
 landscape the frame sits beside the side panel, not under it.
 
