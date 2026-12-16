@@ -4111,6 +4111,7 @@ private fun BoxScope.ClassicDirectionsHost(
         onWalkDirections = vm::walkDirections,
         onStartTransit = vm::startTransitNav,
         onTransitPreview = vm::onTransitRowExpanded,
+        transitPicked = state.transitPreview,
         onTimeSelected = vm::setDirectionsTime,
         transitPrefer = state.transitPrefer,
         onTransitPrefer = vm::setTransitPrefer,

@@ -14,8 +14,9 @@ Directions in transit mode list trips with their times, lines and walks. A trip'
 its first four lines and a count of the rest. Chips set the time
 (Leave now, Depart at, Arrive by, Last available), the vehicles to prefer, and fewer transfers
 or less walking. When no trip is found the list says so, and nothing else covers the map. A picked time is kept while the sheet is swiped down and back, until its time
-has passed or another destination is chosen. Expanding a trip draws it on the map, and it stays
-expanded while the sheet is swiped down and back. Starting it opens a pane that guides you
+has passed or another destination is chosen. The best trip is picked by itself and drawn on the
+map. Tapping another trip picks that one and opens its steps,
+and it stays open while the sheet is swiped down and back. Starting a trip opens a pane that guides you
 leg by leg, speaks each one and moves on when you reach a leg's end; the last card's button
 reads Done and closes the pane.
 
@@ -509,10 +510,14 @@ any station that takes returns will do.
 
 ### The trip on the map
 
-Expanding a trip draws its rides in the agency's color (blue when there is none), its stops as
+The map always has one trip of the list on it. `TransitOrder.pick` takes the first trip that
+rides something when the answer arrives, or the first trip when all of them are walks, and
+opening another card moves the pick there.
+
+The picked trip draws its rides in the agency's color (blue when there is none), its stops as
 ringed white dots and its walks as dotted gray links, under the map labels. A bike-share ride
 draws along its own path, teal when its system gives no color, with dots at its two stations.
-The camera frames the expanded trip's legs, or with none expanded every trip's points. In
+The camera frames the picked trip's legs, and the trip's own ends while the list loads. In
 landscape the frame sits beside the side panel, not under it.
 
 The planner's trips carry their own paths. Google's have stops and no track, so a ride first
