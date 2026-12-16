@@ -9560,6 +9560,12 @@ OpenStreetMap's own station objects decide.
   Two stops of one name within `TRANSIT_PREV_SAME_STOP_M` (400 m) share a label: a transfer. A
   name goes on the side of its stop toward the middle of the trip (`vela-transit-prev-names-e` for
   the right half), since the camera frames the trip and a name pointing out of it is cut off.
+- In portrait the transit body rests at `TRANSIT_REST_SHARE` (0.3) of the screen's height, under
+  the 0.58 the other modes open to, so the drawn trip shows above it. A pull up opens it to the
+  full height and a pull down folds it to its bar: a flick goes to the next height its way, a slow
+  release to the nearest (`directionsDetent`). The time and the options are one row of two menus
+  (`MenuChip`): the time chip shows the pick, a date chip joins it for "Depart at" and "Arrive by",
+  and the options chip names the vehicles and the route preference that are set.
 - The preview draws a ride along its real path where one is known, else straight lines through
   its stops. Paths are looked up when a trip is picked (at most five rides, never offline or on
   a constrained link) and held in `ui/map/TransitShapes`. `Transitous.legShape` takes the open

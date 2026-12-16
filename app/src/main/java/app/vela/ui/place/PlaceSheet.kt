@@ -178,6 +178,7 @@ import app.vela.ui.dpadFieldEscape
 import app.vela.ui.rememberDpadAutoFocus // D-pad-first initial focus (docs/dpad.md)
 import app.vela.ui.VelaMenu // D-pad-first menu (docs/dpad.md)
 import app.vela.ui.item
+import app.vela.ui.toggleItem
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1663,16 +1664,22 @@ fun DirectionsPanel(
     // and rides the coast there. The body and the minimized Start bar both fold WITH this height
     // (SheetFold), so the collapsed flip changes nothing visible.
     val bodyMax = (LocalConfiguration.current.screenHeightDp * 0.58f).let { cap -> bodyMaxDp?.let { minOf(cap, it) } ?: cap }
-    val dirH = remember(destinationName) { Animatable(if (collapsed.value) 0f else bodyMax) }
+    // The transit tab rests lower, with the picked trip's lines in sight above it: a pull up takes it
+    // to bodyMax, a pull down to its bar. The others open to bodyMax, where they rest.
+    val transitTab = currentMode == TravelMode.TRANSIT
+    val restH = if (transitTab && LocalConfiguration.current.let { it.screenHeightDp > it.screenWidthDp })
+        minOf(bodyMax, LocalConfiguration.current.screenHeightDp * TRANSIT_REST_SHARE) else bodyMax
+    val raised = remember(destinationName, transitTab) { mutableStateOf(false) }
+    val dirH = remember(destinationName) { Animatable(if (collapsed.value) 0f else restH) }
     RoutePanelBack(collapsed.value) { collapsed.value = false }
     val dirSettle = remember { spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 350f) }
     val dirDecay = remember { exponentialDecay<Float>(frictionMultiplier = 1.6f) }
     val dirScope = rememberCoroutineScope()
     val dirDensity = LocalDensity.current
     val dirBodyScroll = rememberScrollState()
-    LaunchedEffect(collapsed.value) {
+    LaunchedEffect(collapsed.value, transitTab) {
         onCollapsedChange(collapsed.value)
-        val target = if (collapsed.value) 0f else bodyMax
+        val target = if (collapsed.value) 0f else if (raised.value) bodyMax else restH
         // Skip when a drag-release settle already targets this end - restarting would zero
         // the coast velocity mid-glide (same guard as the place sheet's detent effect).
         if (dirH.targetValue != target) dirH.animateTo(target, dirSettle)
@@ -1686,11 +1693,7 @@ fun DirectionsPanel(
         val naturalEnd = dirDecay.calculateTargetValue(dirH.value, -vDp)
         // Flick = commit (see settleFromVelocity): with only two detents 58% of a screen apart,
         // the coast test needed a huge throw - the "can't quite flick it up" report.
-        val target = when {
-            vDp < -FLING_COMMIT_DPS -> bodyMax
-            vDp > FLING_COMMIT_DPS -> 0f
-            else -> if (kotlin.math.abs(naturalEnd) < kotlin.math.abs(bodyMax - naturalEnd)) 0f else bodyMax
-        }
+        val target = directionsDetent(dirH.value, naturalEnd, if (vDp < -FLING_COMMIT_DPS) 1 else if (vDp > FLING_COMMIT_DPS) -1 else 0, listOf(0f, restH, bodyMax))
         dirScope.launch {
             val towardTarget = (naturalEnd - dirH.value) * (target - dirH.value) > 0f
             if (towardTarget && kotlin.math.abs(naturalEnd - dirH.value) >= kotlin.math.abs(target - dirH.value)) {
@@ -1709,6 +1712,7 @@ fun DirectionsPanel(
             // LaunchedEffect(collapsed) into a SECOND animateTo racing this decay - the "bounces
             // off the top" on a swipe-up-to-reopen (user 2026-07-11). dirH is at target now, so
             // that effect's targetValue guard skips it.
+            raised.value = target > restH
             collapsed.value = target == 0f
         }
     }
@@ -1858,58 +1862,17 @@ fun DirectionsPanel(
             }
             // ONE depart/arrive time chooser, right under the mode chips — it applies to ALL modes
             // (drive/transit/walk/bike), so it lives above the mode-specific results, not inside them.
-            Spacer(Modifier.height(12.dp))
+            if (!transitTab) Spacer(Modifier.height(12.dp))
             DepartTimeChooser(
                 activeRoute ?: routes.firstOrNull(), dim,
                 isTransit = currentMode == TravelMode.TRANSIT,
                 onTimeSelected = onTimeSelected,
+                // Transit only: its time and its options are one row of two menus, so the trips start
+                // right under the mode tabs.
+                compactRow = if (!transitTab) null else {
+                    { TransitOptionsChip(transitPrefer, onTransitPrefer, transitRoutePref, onTransitRoutePref) }
+                },
             )
-            // Transit only (issue #431): which vehicles to prefer. Google's own option, carried on
-            // the request, so a bus-only rider sees the all-bus itinerary instead of the train.
-            if (currentMode == TravelMode.TRANSIT) {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.place_transit_prefer), style = MaterialTheme.typography.labelLarge, color = dim)
-                    listOf(
-                        0 to R.string.place_transit_bus,
-                        1 to R.string.place_transit_subway,
-                        2 to R.string.place_transit_train,
-                        3 to R.string.place_transit_tram,
-                    ).forEach { (kind, label) ->
-                        FilterChip(
-                            selected = kind in transitPrefer,
-                            onClick = { onTransitPrefer(if (kind in transitPrefer) transitPrefer - kind else transitPrefer + kind) },
-                            label = { Text(stringResource(label)) },
-                            shape = androidx.compose.foundation.shape.CircleShape,
-                        )
-                    }
-                }
-                // Google's route preference, carried on its request (2 fewer transfers, 3 less
-                // walking). One or neither: tapping the selected chip goes back to the best route.
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.place_transit_route), style = MaterialTheme.typography.labelLarge, color = dim)
-                    listOf(
-                        2 to R.string.place_transit_fewer_transfers,
-                        3 to R.string.place_transit_less_walking,
-                    ).forEach { (pref, label) ->
-                        FilterChip(
-                            selected = transitRoutePref == pref,
-                            onClick = { onTransitRoutePref(if (transitRoutePref == pref) 0 else pref) },
-                            label = { Text(stringResource(label)) },
-                            shape = androidx.compose.foundation.shape.CircleShape,
-                        )
-                    }
-                }
-            }
             // Bike only: the "Bike share" chip, in sight under the time chooser (SPEC 8, Bike share
             // in directions). Its trips show above the bike routes.
             if (currentMode == TravelMode.BICYCLE) {
@@ -2144,6 +2107,8 @@ internal fun DepartTimeChooser(
     dim: Color,
     isTransit: Boolean = false,
     onTimeSelected: (Int, Long?) -> Unit = { _, _ -> },
+    /** Set: the time is one chip with a menu in a scrolling row, and this follows it there. */
+    compactRow: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val ink = if (isAppInDarkTheme()) InkDark else InkLight
@@ -2190,6 +2155,37 @@ internal fun DepartTimeChooser(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (compactRow != null) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val labels = listOf(R.string.place_leave_now, R.string.place_depart_at, R.string.place_arrive_by) +
+                    if (isTransit) listOf(R.string.place_last_available) else emptyList()
+                val picked = mode == 1 || mode == 2
+                MenuChip(
+                    label = stringResource(labels[mode.coerceIn(labels.indices)]) + if (picked) " " + time.format(fmt) else "",
+                    icon = Sym.Schedule,
+                    set = mode != 0,
+                ) { close ->
+                    labels.forEachIndexed { i, label ->
+                        item(stringResource(label), icon = if (i == mode) Sym.Check else null) {
+                            close()
+                            mode = i
+                            // A clock time is asked for first; nothing is fetched until it is confirmed.
+                            if (i == 1 || i == 2) showTimePicker = true else emit()
+                        }
+                    }
+                }
+                if (picked) FilterChip(
+                    selected = true,
+                    onClick = { showDatePicker = true },
+                    label = { Text(date.format(dateFmt)) },
+                    shape = CircleShape,
+                )
+                compactRow()
+            }
+        } else {
         // Mode chips — scroll horizontally so 3–4 chips never clip on a narrow phone.
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
@@ -2211,6 +2207,7 @@ internal fun DepartTimeChooser(
                 FilledTonalButton(onClick = { showTimePicker = true }) { Text(time.format(fmt)) }
                 FilledTonalButton(onClick = { showDatePicker = true }) { Text(date.format(dateFmt)) }
             }
+        }
         }
 
         // Drive ETA estimate (only meaningful with a route — transit shows just the chips). Only claim
@@ -2424,6 +2421,77 @@ internal fun trafficEtaColor(r: Route): Color? = when (r.trafficGrade) {
     app.vela.core.model.TrafficGrade.HEAVY -> SheetPalette.TrafficRed
     app.vela.core.model.TrafficGrade.MODERATE -> SheetPalette.TrafficAmber
     app.vela.core.model.TrafficGrade.LIGHT -> androidx.compose.ui.graphics.Color(0xFF6ED58B)
+}
+
+/** A chip that opens a menu under itself; [set] fills it while it stands for a choice. */
+@Composable
+private fun MenuChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    set: Boolean,
+    content: @Composable app.vela.ui.VelaMenuScope.(close: () -> Unit) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(
+            selected = set,
+            onClick = { open = true },
+            label = { Text(label) },
+            leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = { Icon(Sym.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            shape = CircleShape,
+            modifier = Modifier.dpadHighlight(CircleShape),
+        )
+        app.vela.ui.VelaMenu(expanded = open, onDismissRequest = { open = false }) { content { open = false } }
+    }
+}
+
+/** Which vehicles to prefer (issue #431) and Google's route preference (2 fewer transfers, 3 less
+ *  walking; one or neither), both carried on the request, in one menu. The chip names what is set. */
+@Composable
+private fun TransitOptionsChip(prefer: Set<Int>, onPrefer: (Set<Int>) -> Unit, routePref: Int, onRoutePref: (Int) -> Unit) {
+    val vehicles = listOf(
+        0 to R.string.place_transit_bus,
+        1 to R.string.place_transit_subway,
+        2 to R.string.place_transit_train,
+        3 to R.string.place_transit_tram,
+    )
+    val ways = listOf(2 to R.string.place_transit_fewer_transfers, 3 to R.string.place_transit_less_walking)
+    val set = vehicles.filter { it.first in prefer }.map { stringResource(it.second) } +
+        ways.filter { it.first == routePref }.map { stringResource(it.second) }
+    MenuChip(
+        label = if (set.isEmpty()) stringResource(R.string.place_transit_options) else set.joinToString(", "),
+        icon = Sym.Tune,
+        set = set.isNotEmpty(),
+    ) {
+        MenuHeading(R.string.place_transit_prefer)
+        vehicles.forEach { (kind, label) ->
+            toggleItem(stringResource(label), kind in prefer) { on -> onPrefer(if (on) prefer + kind else prefer - kind) }
+        }
+        MenuHeading(R.string.place_transit_route)
+        ways.forEach { (pref, label) ->
+            toggleItem(stringResource(label), routePref == pref) { on -> onRoutePref(if (on) pref else 0) }
+        }
+    }
+}
+
+@Composable
+private fun MenuHeading(label: Int) = Text(
+    stringResource(label),
+    style = MaterialTheme.typography.labelLarge,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+)
+
+/** The transit tab's resting body height, of the screen's. */
+private const val TRANSIT_REST_SHARE = 0.3f
+
+/** Where the directions sheet's body settles: the next of [detents] in the flick's direction ([flick]
+ *  1 up, -1 down), else the one nearest to where the drag would coast to. */
+internal fun directionsDetent(now: Float, coast: Float, flick: Int, detents: List<Float>): Float = when (flick) {
+    1 -> detents.firstOrNull { it > now + 1f } ?: detents.last()
+    -1 -> detents.lastOrNull { it < now - 1f } ?: detents.first()
+    else -> detents.minBy { kotlin.math.abs(it - coast) }
 }
 
 /** The transit results board — Google's first transit view: a list of departure
