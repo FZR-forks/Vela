@@ -9526,7 +9526,26 @@ OpenStreetMap's own station objects decide.
   `BadgeContrast.MIN_RATIO` (1.7, WCAG's contrast formula) against the sheet or an inset row of
   the theme (a white or pale yellow line on the light sheet, a navy or black one on the dark
   sheet), it gets a 1 dp outline in the theme's secondary text color at 70% (issue #888).
-- Mode comes from icon filenames only: mode words in nearby text also occur in place names.
+- A badge row is a list of entries tagged by their first number: 1 a walk, 4 a vehicle icon, 5 a
+  line, 9 a change to the next part of the trip, 10 "or this line". A vehicle icon stands until the
+  next one. `TransitParser.badgeRides` reads the lines that can be taken for each ride this way.
+  When their count and names match the ridden legs, each ride is one `TransitLine`: its colors are
+  the ridden line's, its `name` lists every line, and `choices` holds each with its own color,
+  mode and icon. A row that does not match is clustered by position (`mergeAlternativeLines`).
+- A network's own icon has its country in front (`de-sbahn.png`, `us-ny-mta/A.png`), and the entry
+  carries its address. `networkIcon` is the network's, `lineIcon` a line's whose icon is all its
+  name. Only a `.svg` on `maps.gstatic.com` is taken. The picture loads through the image loader,
+  which keeps it on disk; it is not in the repository, since the signs are trademarks. Until it is
+  in, and for a generic icon, the mode's glyph shows (for `lineIcon`, the name in a badge).
+- `TripLines` draws a trip's lines as Google Maps does. Each ride is a mark and its lines; lines
+  that share a vehicle are joined in one badge with a slanted cut between their colors, and the
+  mark comes again where the vehicle changes. A folded card has one row: every ride keeps its mark,
+  then each gets its first line, then each one more in turn, and what does not fit is left out
+  (`fitLines`). An opened card wraps and shows all. At most 5 rides are drawn, then "+N". A white
+  line is drawn light gray (`#E8EAED`).
+- Mode comes from icon filenames only: mode words in nearby text also occur in place names. A
+  network's own icon counts: `de-sbahn` and `de-db` are trains; `metro`, `underground` and `bart`
+  a subway. A leg is a walk only when it has no icon but a walk's.
 - A ridden leg in Japan has no generic vehicle icon. Its operator icon's path decides:
   `shinkansen` a train, `metro` or `subway` a subway, `jp2ltr` or `jp-jr` a train, any other a
   generic ride, never a walk.
