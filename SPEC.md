@@ -9567,10 +9567,32 @@ OpenStreetMap's own station objects decide.
   answer is never kept, so a failed load can be tried again.
 - The chooser picks a trip as soon as the list is in: the first that rides something, else the
   first (`TransitOrder.pick`), in the order the source gave. The picked trip is drawn and framed,
-  its card has the picked route's tint, and it stays folded. Opening another
-  card picks that trip and folds the one open before; folding a card keeps it picked. While the
-  list loads the camera frames the trip's own points (start, stops, destination). With the Google-style picker on, the transit
-  tab keeps the classic body under the picker's header.
+  and the list renders flat divider-separated rows with compact line badges and bold duration on
+  top, the time window and live status on the second line, and frequency plus boarding station on
+  the third (no Start button on the list). Tapping any trip in the list draws that trip on the map
+  and opens its dedicated route detail view (`transitDetail` in `MapUiState`), replacing the list,
+  mode tabs, filter menus and top endpoints card until closed or backed out of. While the list
+  loads the camera frames the trip's own points (start, stops, destination). With the Google-style
+  picker on, the transit tab keeps the classic body under the picker's header.
+- The transit route detail view (`TransitTimeline`) shows the trip's full `TripLines` summary and a
+  close button in its header, a sticky bottom bar with the Start button on the left and arrival
+  time plus duration on the right (the same Start bar shows when the detail sheet is minimized),
+  and a vertical timeline in the body: an origin node (`TransitTimelinePlan.showOriginRow`), dotted
+  walk legs that expand to turn-by-turn walk steps, bold colored vertical ride bars in each line's
+  color topped by a circular vehicle or network badge at the boarding station with the line pill,
+  headsign and departure time, an expandable intermediate stops section with dots marked along the
+  colored bar, a hollow alighting dot at the bar's rounded end, a red destination pin, service
+  alerts and tickets/agency info. In portrait the detail body rests at 46% of screen height and
+  drags up to 78% (since the top endpoints card is hidden) or down to its minimized Start bar.
+- Active transit guidance (`TransitNavSheet`) stays in the same draggable vertical timeline sheet
+  with live GPS tracking from `TransitProgress.ridePosition`: completed legs and passed stops dim
+  along the colored bar, the active ride opens its stop list with a live location dot moving along
+  the bar at or between stations, and `TransitProgress.locateForwardLeg` catches up onto a later
+  ride if GPS returns mid-trip. The bottom bar puts End (or Done) on the left and arrival time plus
+  duration on the right, with no manual Back/Next stepper; dismissing slides the sheet off-screen
+  before clearing `transitNav` so browse-map controls never appear over the exiting timeline. One
+  stop before alighting, the foreground `TransitGuideService` heads-up notification and voice alert
+  warn the rider to get off.
 - The drawn trip names its stops (`vela-transit-prev-names`) and carries each ride's line name on a
   pill in the line's color at the middle of its path (`vela-transit-prev-badges`), both placed
   before every other label (`MapLayerOrder.transitTrip`). The stops to get on and off at are named

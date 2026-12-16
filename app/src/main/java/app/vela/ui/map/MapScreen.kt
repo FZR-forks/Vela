@@ -708,6 +708,7 @@ fun MapScreen(
             state.navigating && state.results.isNotEmpty() -> vm.clearSearch()
             state.navigating && navSearchOpen -> { navSearchOpen = false; focusManager.clearFocus() }
             state.navigating -> confirmEndNav = true
+            state.transitDetail != null -> vm.closeTransitDetail()
             state.directionsOpen || state.activeRoute != null || state.routes.isNotEmpty() ||
                 state.transit.isNotEmpty() || state.transitLoading -> vm.clearRoute()
             state.selected != null -> vm.clearSelection()
@@ -1379,9 +1380,10 @@ fun MapScreen(
                     // Directions mode: the search bar swaps for the Google-style endpoints card
                     // (origin / stops / destination, swap, back) — the rows that used to sit in
                     // the bottom chooser. Hidden while the search overlay is up (picking an
-                    // origin/stop runs the normal search page) and while the steps preview or
-                    // stops editor own the screen.
-                    if (state.directionsOpen && !searchOpen && state.pickOnMap == null && !state.showSteps && !state.editingStops) {
+                    // origin/stop runs the normal search page), while a transit trip's detail view
+                    // owns the sheet, and while the steps preview or stops editor own the screen.
+                    LaunchedEffect(state.transitDetail != null) { if (state.transitDetail != null) topCardBottomPx = 0 }
+                    if (state.directionsOpen && state.transitDetail == null && !searchOpen && state.pickOnMap == null && !state.showSteps && !state.editingStops) {
                         app.vela.ui.place.RouteTopCard(
                             // Landscape: capped to the side-panel width and start-aligned, so the
                             // card sits ABOVE the chooser in the left column instead of spanning
@@ -2167,18 +2169,12 @@ fun MapScreen(
 
         }
 
-        // Transit step-by-step guidance (Moovit-style) — a BOTTOM PANE since 2026-08-08 (issue
-        // #232): the map above it shows the drawn itinerary with the camera framing the guided leg.
-        app.vela.ui.SheetTransition(
-            targetState = state.transitNav,
-            contentKey = { it != null },
-            animateContent = { it != null },
-            onBack = if (state.transitNav != null && !state.areaPicking) vm::endTransitNav else null,
-        ) { tn ->
-            if (tn != null) app.vela.ui.place.TransitNavSheet(
+        // Transit live guidance: stays in the same vertical timeline sheet and slides smoothly
+        // off-screen before clearing state.transitNav so browse-map buttons never pop on top.
+        state.transitNav?.let { tn ->
+            app.vela.ui.place.TransitNavSheet(
                 nav = tn,
-                onNext = vm::advanceTransitNav,
-                onBack = vm::backTransitNav,
+                myLocation = state.myLocation,
                 onEnd = vm::endTransitNav,
                 onWalkDirections = vm::walkDirections,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -2409,7 +2405,7 @@ fun MapScreen(
             // and a map-style button beside a route list is noise.
             // Not in driving mode either (issue #727): the mode's X is the way back to this button.
             if (app.vela.ui.LayersButton.on.value && !searchOpen && !state.directionsOpen && !state.areaPicking &&
-                !state.navigating && !state.replaying && !app.vela.ui.DrivingMode.on.value &&
+                !state.navigating && state.transitNav == null && !state.replaying && !app.vela.ui.DrivingMode.on.value &&
                 (!resultsShown || landscapeChrome) &&
                 clearOfPlaceSheet
             ) {
@@ -4092,10 +4088,15 @@ private fun BoxScope.ClassicDirectionsHost(
     onTopPx: (Int) -> Unit,
 ) {
     val ctx = LocalContext.current
+    val originLabel = if (state.directionsReversed) (state.selected?.name ?: stringResource(R.string.mapscreen_place))
+    else (state.directionsOrigin?.name ?: stringResource(R.string.mapscreen_your_location))
+    val originIsMe = !state.directionsReversed && state.directionsOrigin == null
     val destLabel = if (state.directionsReversed) (state.directionsOrigin?.name ?: stringResource(R.string.mapscreen_your_location))
     else (state.selected?.name ?: stringResource(R.string.mapscreen_destination))
     DirectionsPanel(
         onShowTraffic = if (app.vela.ui.RouteTrafficOnTap.on.value && !state.routeTrafficRequested && !app.vela.ui.GoogleFree.on.value && state.travelMode != app.vela.core.model.TravelMode.WALK) vm::requestRouteTraffic else null,
+        originName = originLabel,
+        originIsMe = originIsMe,
         destinationName = destLabel,
         currentMode = state.travelMode,
         routes = state.routes,
@@ -4121,6 +4122,9 @@ private fun BoxScope.ClassicDirectionsHost(
         onStartTransit = vm::startTransitNav,
         onTransitPreview = vm::onTransitRowExpanded,
         transitPicked = state.transitPreview,
+        transitDetail = state.transitDetail,
+        onOpenTransitDetail = vm::openTransitDetail,
+        onCloseTransitDetail = vm::closeTransitDetail,
         onTimeSelected = vm::setDirectionsTime,
         transitPrefer = state.transitPrefer,
         onTransitPrefer = vm::setTransitPrefer,

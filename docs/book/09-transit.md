@@ -17,10 +17,16 @@ transfers or less walking. The sheet rests low enough to leave the trip on the m
 pull it up for the whole list. When no trip is found the list says so, and nothing else covers
 the map. A picked time is kept while the sheet is swiped down and back, until its time
 has passed or another destination is chosen. The best trip is picked by itself and drawn on the
-map. Tapping another trip picks that one and opens its steps,
-and it stays open while the sheet is swiped down and back. Starting a trip opens a pane that guides you
-leg by leg, speaks each one and moves on when you reach a leg's end; the last card's button
-reads Done and closes the pane.
+map. Tapping any trip in the list draws that trip and opens its dedicated route detail view, hiding
+the top endpoints card so the map stays clear above a vertical timeline: dotted walk legs that
+expand to turn-by-turn steps, thick colored vertical bars for each ride topped by its network or
+vehicle badge, expandable intermediate stops marked along the bar, a hollow dot where you get off,
+a destination pin and a sticky Start bar at the bottom. Closing it or pressing Back returns to the
+trip list. Starting a trip from the detail view stays in the same vertical timeline sheet: completed legs and
+passed stops dim as GPS moves through the trip, a live location dot rides along the colored bar
+between stations, legs advance automatically (including catching up if GPS returns mid-ride), and
+the foreground notification and voice prompt warn you one stop before you get off. Drag the sheet
+up to read the whole trip or down to peek the map, and tap End (or Done on arrival) to close it.
 
 "Highlight transit lines" draws rail lines in their own colors. With no connection, a stop whose
 board you opened before still shows it, marked with when it was last seen.
