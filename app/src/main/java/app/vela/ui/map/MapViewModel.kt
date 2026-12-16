@@ -8049,18 +8049,12 @@ class MapViewModel @Inject constructor(
      *  WebView ([WebDirectionsFetcher]) rather than the OkHttp data source. We
      *  clear the driving route line while it loads — transit shows a results
      *  board, not a single drawn path. */
-    /** A drill-down row expanded/collapsed in the transit chooser — the map draws the expanded
-     *  itinerary's legs (issue #233). Collapsing only clears the preview if that row still owns
-     *  it, so expanding B then collapsing A can't blank B's drawing. */
+    /** A trip opened in the transit chooser is the picked one: the map draws its legs (issue #233).
+     *  Folding it up keeps it picked, so a trip is always on the map while the list has one. */
     fun onTransitRowExpanded(itin: TransitItinerary, expanded: Boolean) {
-        _state.update {
-            when {
-                expanded -> it.copy(transitPreview = itin)
-                it.transitPreview === itin -> it.copy(transitPreview = null)
-                else -> it
-            }
-        }
-        if (expanded) shapeTransitLegs(itin)
+        if (!expanded) return
+        _state.update { it.copy(transitPreview = itin) }
+        shapeTransitLegs(itin)
     }
 
     private var transitShapeJob: Job? = null
@@ -8168,12 +8162,15 @@ class MapViewModel @Inject constructor(
         val routePref = _state.value.transitRoutePref
         viewModelScope.launch {
             val trips = transitTrips(origin, dest, timeMode, timeEpochSec, prefer, routePref)
+            // The best trip is picked and drawn at once, the way a drive draws its fastest route.
+            val pick = app.vela.core.data.transit.TransitOrder.pick(trips)
             _state.update {
                 if (it.travelMode != TravelMode.TRANSIT) it // user switched away mid-load
                 // No trips is said in the sheet's transit list. No banner: it stayed over the search
                 // and the map after the sheet closed (issue #1132).
-                else it.copy(transit = trips, transitLoading = false)
+                else it.copy(transit = trips, transitLoading = false, transitPreview = pick)
             }
+            if (pick != null && _state.value.transitPreview === pick) shapeTransitLegs(pick)
             if (etaKey != null) {
                 trips.firstOrNull()?.durationText?.let { publishModeEta(etaKey, TravelMode.TRANSIT, transitChipText(it)) }
                 val s = _state.value

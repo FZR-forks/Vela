@@ -9544,11 +9544,14 @@ OpenStreetMap's own station objects decide.
   `TRANSIT_MEMO_MS` (2 minutes) while the ends, the time, the vehicles and the preference are the
   same (`transitTrips`): the mode chip's time and the trip list come from one page load. An empty
   answer is never kept, so a failed load can be tried again.
-- In the chooser an expanded row frames its legs; with none expanded the camera frames the
-  trip's own points (start, stops, destination). With the Google-style picker on, the transit
+- The chooser picks a trip as soon as the list is in: the first that rides something, else the
+  first (`TransitOrder.pick`), in the order the source gave. The picked trip is drawn and framed,
+  its card has the picked route's tint, and it stays folded. Opening another
+  card picks that trip and folds the one open before; folding a card keeps it picked. While the
+  list loads the camera frames the trip's own points (start, stops, destination). With the Google-style picker on, the transit
   tab keeps the classic body under the picker's header.
 - The preview draws a ride along its real path where one is known, else straight lines through
-  its stops. Paths are looked up when a trip is expanded (at most five rides, never offline or on
+  its stops. Paths are looked up when a trip is picked (at most five rides, never offline or on
   a constrained link) and held in `ui/map/TransitShapes`. `Transitous.legShape` takes the open
   planner's leg geometry for a ride whose two ends are within 300 m of the stops, and sends no
   `maxTransfers`: the public instance answers nothing with `maxTransfers=0`. A path with no more
