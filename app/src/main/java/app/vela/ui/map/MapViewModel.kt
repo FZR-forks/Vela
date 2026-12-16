@@ -10760,39 +10760,36 @@ class MapViewModel @Inject constructor(
      * just shows no tiles, and any downloaded local overlay still renders). De-duped so panning within one
      * region doesn't churn the map sources.
      */
+    private var lastBuildingOverlayCenter: LatLng? = null
+    private var lastAddressOverlayCenter: LatLng? = null
+
     private fun refreshBuildingOverlays(center: LatLng? = mapCenter ?: _state.value.myLocation) {
         // Hard off switch (Settings → Advanced → Fill missing buildings). When off, clear any layers
         // already streamed and skip the whole thing - OSM buildings are untouched.
         if (!app.vela.ui.BuildingOverlay.on.value) {
+            lastBuildingOverlayCenter = null
             if (_state.value.buildingOverlays.isNotEmpty()) _state.update { it.copy(buildingOverlays = emptyList()) }
             return
         }
+        val prev = lastBuildingOverlayCenter
+        if (center != null && prev != null && _state.value.buildingOverlays.isNotEmpty() && center.distanceTo(prev) < 2_000.0) return
+        lastBuildingOverlayCenter = center
         viewModelScope.launch {
-            val installed = overlayStore.installed() // id -> local .pmtiles File
-            val uris = installed.values.map { "pmtiles://file://${it.absolutePath}" }.toMutableList()
-            center?.let { c ->
-                runCatching {
-                    val man = overlayManifestCache
-                        ?: overlayStore.manifest(app.vela.core.config.VelaLinks.overlayManifest()).also { overlayManifestCache = it }
-                    // Stream the UNION of covering regions (smallest-first, capped), not just the single
-                    // smallest: a neighbor's rectangular bbox can spill across an irregular border AND be
-                    // smaller — Kansas's box crosses the Missouri River, covers all of NW Missouri (St Joseph)
-                    // and beats Missouri's box, but kansas.pmtiles is EMPTY east of the river → no footprints
-                    // (probed: the doll-museum tile has 413 features in missouri.pmtiles, 36 river-bank scraps
-                    // in kansas's). With both streamed, whichever archive has the data paints; the empty one's
-                    // range requests cost ~nothing. Cap 3 bounds pathological corner overlaps.
-                    // With a DOWNLOADED overlay among them, the others are not streamed: a country's
-                    // box reaches far over its neighbor's border, and its archive, empty there, was
-                    // still asked for every tile (thousands of requests a minute while panning a
-                    // downloaded state, Pixel 9 log 2026-10-05). The spill case above then needs the
-                    // right region downloaded, which is what the download offers.
-                    val covering = man.filter { it.covers(c.lat, c.lng) }.sortedBy { it.boxArea() }.take(3)
-                    if (covering.none { it.id in installed.keys }) {
-                        covering.forEach { uris.add("pmtiles://${it.url}") } // stream over HTTP range requests
+            val distinct = withContext(Dispatchers.IO) {
+                val installed = overlayStore.installed() // id -> local .pmtiles File
+                val uris = installed.values.map { "pmtiles://file://${it.absolutePath}" }.toMutableList()
+                center?.let { c ->
+                    runCatching {
+                        val man = overlayManifestCache
+                            ?: overlayStore.manifest(app.vela.core.config.VelaLinks.overlayManifest()).also { overlayManifestCache = it }
+                        val covering = man.filter { it.covers(c.lat, c.lng) }.sortedBy { it.boxArea() }.take(3)
+                        if (covering.none { it.id in installed.keys }) {
+                            covering.forEach { uris.add("pmtiles://${it.url}") } // stream over HTTP range requests
+                        }
                     }
                 }
+                uris.distinct()
             }
-            val distinct = uris.distinct()
             if (distinct != _state.value.buildingOverlays) _state.update { it.copy(buildingOverlays = distinct) }
         }
     }
@@ -11045,19 +11042,21 @@ class MapViewModel @Inject constructor(
         // hidden anyway (the declutter effect), so skip the per-viewport manifest/source churn too
         // (battery). Walking/biking keeps them - you navigate TO house numbers on foot.
         if (_state.value.navigating && _state.value.travelMode == TravelMode.DRIVE) return
+        val prev = lastAddressOverlayCenter
+        if (prev != null && _state.value.addressOverlays.isNotEmpty() && c.distanceTo(prev) < 2_000.0) return
+        lastAddressOverlayCenter = c
         viewModelScope.launch {
-            runCatching {
-                val man = addressManifestCache
-                    ?: overlayStore.manifest(app.vela.core.config.VelaLinks.addressManifest()).also { addressManifestCache = it }
-                // UNION of covering regions, same rule (and reason) as refreshBuildingOverlays: a spilled
-                // rectangular bbox from a neighbor state (Kansas over NW Missouri) can be the smallest cover
-                // while its archive is empty there — stream up to the 3 smallest covers so the one with data wins.
-                val list = man.filter { it.covers(c.lat, c.lng) }
-                    .sortedBy { it.boxArea() }
-                    .take(3)
-                    .map { "pmtiles://${it.url}" }
-                if (list != _state.value.addressOverlays) _state.update { it.copy(addressOverlays = list) }
-            }
+            val list = withContext(Dispatchers.IO) {
+                runCatching {
+                    val man = addressManifestCache
+                        ?: overlayStore.manifest(app.vela.core.config.VelaLinks.addressManifest()).also { addressManifestCache = it }
+                    man.filter { it.covers(c.lat, c.lng) }
+                        .sortedBy { it.boxArea() }
+                        .take(3)
+                        .map { "pmtiles://${it.url}" }
+                }.getOrNull()
+            } ?: return@launch
+            if (list != _state.value.addressOverlays) _state.update { it.copy(addressOverlays = list) }
         }
     }
 

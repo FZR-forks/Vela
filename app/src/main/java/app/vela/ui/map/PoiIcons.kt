@@ -596,7 +596,7 @@ object PoiIcons {
                     // Rank the collision by the tile's `rank` (lower = more prominent), which matches
                     // symbol-sort-key order (lower is placed first = wins the slot). So a Safeway (low
                     // rank) beats a tiny tenant inside it (high rank) instead of arbitrary tile order.
-                    PropertyFactory.symbolSortKey(Expression.get("rank")),
+                    PropertyFactory.symbolSortKey(SymbolSort.byRank()),
                     // Label placement MATCHES the ambient Google-POI layer exactly (variable anchor:
                     // prefer left-of-icon at a tight 1.4-em gap, fall back to under-icon on collision).
                     // These OSM layers show whenever ambient ISN'T (fresh area pre-fetch, offline, nav,
@@ -637,7 +637,7 @@ object PoiIcons {
                 layer.setProperties(
                     PropertyFactory.iconImage(icon),
                     PropertyFactory.iconSize(0.8f),
-                    PropertyFactory.symbolSortKey(Expression.get("rank")),
+                    PropertyFactory.symbolSortKey(SymbolSort.byRank()),
                     // Same tight variable-anchor placement as the poi_r* layers above / the ambient layer.
                     PropertyFactory.textVariableAnchor(
                         // Four slots like the ambient layer: left/right/below/above the icon, so a

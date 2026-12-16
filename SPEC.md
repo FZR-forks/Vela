@@ -5104,7 +5104,8 @@ drops every layer whose minzoom is above it. Two follow from that:
   down (`lodShift -3`) the houses were gone before and drawn as at full detail after. Their
   opacity ramps from 0 at camera zoom 15.5 (`BUILDING_FADE_FROM`) to 1 at 16, where the drive
   camera zooms out at speed (`NavFraming.ZOOM_FLOOR` 15.5): a step at 16 dropped every house in
-  one frame. Outside guidance the layers keep minzoom 16 and full opacity.
+  one frame. Outside guidance the layers keep minzoom 16 and fade in above it
+  (`ZoomFades`, 6.3).
 
 #### Work beside the map
 
@@ -6200,6 +6201,13 @@ Density is decided by rank, not by collision. The named numbers are dials (11.5)
   Default 0, More 1, Most 2) moves every icon and label step in this table, and the ambient
   label steps (5.4), out by that many zooms. The dot steps and the overlap zooms stay. The tiles
   cap what can draw: a z15 tile holds only places baked for z15 (5.2, Ranks and minzoom).
+- The collision sort keys go in steps of half a prominence point (`SymbolSort`, dial
+  `sortKeyStep`), and the basemap places' `rank` in tens from 10 up. MapLibre starts a new batch at
+  every change of the key, so an exact key made every icon and every name a draw call of its own.
+  Downtown San Francisco, one release build, draw calls per frame with the exact keys and with the
+  steps: 706 and 280 at z15.3, 283 and 160 at z16.3, with the same places drawn.
+- Each dot step rises from nothing at its whole zoom, most of it in the first third of the level
+  (dial `zoomFades`), so no set of dots comes or goes in one frame.
 - Icon overlap is allowed from z18 on the open layer and z17 on the ambient layer. Below those,
   Google's extras lose collision to the open icons.
 - Route preview: the basemap tiers, the open layer, transit icons, stop badges and saved pins
@@ -6222,7 +6230,8 @@ sinks.
   z17.5.
 - Labels (`ambientLabelField`): prominence >= 6.0 below z15.5, >= 5.0 from z15.5, >= 3.0 from
   z16.5, every place from z17.5. "Place names" moves these steps out (5.3).
-- The collision sort key is `(10 - prominence) * 1000 + i`, never the list index: the streamed
+- The collision sort key is `10 - prominence` in steps (`SymbolSort`, 5.3), never the list index, and
+  the features are uploaded most prominent first, which settles the order inside a step: the streamed
   pool re-ranks as terms land, and an index key reshuffles placement on every partial upload.
 - Sticky ranking (`AmbientStability`): a settled view is painted several times with different
   review counts. `remember` freezes each place's prominence at its first rich paint; an all-zero
@@ -7638,6 +7647,12 @@ disagree and nothing on the map shows it (flat building footprints never overlap
 
 #### MapLibre behavior
 
+- A layer is drawn whole from its minzoom and dropped whole under it, with no fade: a label fades
+  only when it wins or loses its place. `ZoomFades` starts the opacity of the basemap's street
+  names, shields, town names, basemap places and one-way arrows, the footprints, trails, bike
+  paths, runways, sports fields, wetland and shopping blocks at 0 on their minzoom, full `SPAN`
+  (0.4) of a zoom above it. The opacity reads the zoom alone, so nothing is placed again for it.
+  It runs last in `applyMapTheme`, after the palette's flat opacities. Dial `zoomFades`.
 - A layer's `maxzoom` is exclusive. Liberty's `building` fill is minzoom 13, maxzoom 14, so the
   palette functions set min 16 and max 24. Min alone leaves an empty range.
 - Draw order and placement order are the same thing. The topmost symbol layer places first.
@@ -7824,8 +7839,11 @@ being wider: a residential street is 0.70 to 0.74 of a tertiary or secondary roa
 take effect past z18.
 
 - The base curve is Liberty's own, except minor roads. Fill: 0 at z12.5, 0.8 at z13, 2.4 at z14,
-  3.6 at z15, 4.2 at z16, 12 at z20. Casing: 0.5 at z12, 1.4 at z13, 3.4 at z14, 4.7 at z15, 5.2
+  3.6 at z15, 4.2 at z16, 12 at z20. Casing: 0 at z12, 1.4 at z13, 3.4 at z14, 4.7 at z15, 5.2
   at z16, 13.5 at z20.
+- The casings of minor, link and service roads start at 0 (z12, z12 and z15). A curve holds its
+  first value under its first stop, so a casing that started wider drew those roads as a bare dark
+  outline below their zoom.
 - From z16 a minor street's casing is at most 0.76 of a secondary or tertiary road's, and within
   10 percent of Google's at z16 to z18. The classes keep their order at every zoom: service and
   track, minor, secondary and tertiary, trunk and primary, motorway. `RoadWidthsTest` checks all
@@ -12307,6 +12325,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `session400Sim` | 0 | 0 to 5 | adb-only | `Session400Sim.kt` | answers the next n searches typed after it is set with HTTP 400 on the phone and sends nothing; 0, then n again, arms it again (3.6, Sessions) |
 | `sessionHeal400` | 1 | switch | remote+adb | `SessionHeal.kt` | a search, suggestion, nearby-places search, place details, dropped-pin lookup or directions request answered HTTP 400 starts a new Google session and is asked once more (3.6, Sessions); 0 reads the 400 as drift |
 | `sessionHealGapMin` | 10 (`SessionHeal.GAP_MIN`) | 1 to 1440 | remote+adb | `SessionHeal.kt` | minutes between two new sessions started after a 400; a 400 within it is drift |
+| `sortKeyStep` | 0.5 (`SymbolSort.STEP`) | 0 (exact keys) to 5 | remote+adb | `SymbolSort.kt` | the step, in prominence points, a place's collision sort key is rounded to, so the places of one step share draw calls (5.3). Read when a map style loads |
 | `speedSignByRegion` | 1 | switch | remote+adb | `RegionRules.kt` | the speed limit is the American rectangle only when the phone's region is the US or a US territory, the red ring elsewhere, the UK's miles included (10.2); 0 draws the rectangle with miles and the ring with kilometers |
 | `startJoin` | 1 | switch | remote+adb | `StartJoin.kt` | a drive started off its route's line (a parking lot) is not rerouted until it has reached the line or gone another way (4.6, Rerouting); 0 counts off-route fixes from the first |
 | `startJoinAccM` | 20 (`StartJoin.FIRST_ACC_M`) | 5 to 50 | remote+adb | `StartJoin.kt` | a first fix wider than this does not say whether the drive starts on its line; the first one this good does |
@@ -12386,6 +12405,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `webProxyBlockLogs` | -1 | below 0 follows Settings | remote+adb | `WebProxy.kt` | 1 blocks a page's telemetry, 0 lets it through; below 0 the Privacy setting decides |
 | `webProxyPosts` | 1 | switch | remote+adb | `WebProxy.kt` | the proxy also takes a page's POSTs |
 | `xlabelFixed` | 0 | switch | adb-only | `VelaMapView.kt` | cross-street bubbles at fixed meters at every zoom, for A/B |
+| `zoomFades` | 1 | switch | remote+adb | `ZoomFades.kt` | street names, shields, place dots, trails, sports fields and footprints come in over part of a zoom level; 0 for the hard edges (6.3). Read when a map style loads |
 
 ## 12. Degoogled constraints
 
@@ -12476,7 +12496,9 @@ recomposition. Neither can be parallelized, so the rules send each less work.
   percent (28 ms) in release.
 - `dumpsys gfxinfo` counts the Compose chrome and cannot see the map, which draws on its own GL
   thread. `VelaMapView` logs the map's frames once a second under `VelaFps` when the system
-  property `debug.vela.fps` is set (read at map creation, so restart). `scripts/map-fps.sh` runs
+  property `debug.vela.fps` is set (read at map creation, so restart). `draws=` on that line is the
+  mean of MapLibre's own draw call count per frame, which compares two builds on any machine where
+  a frame rate does not. `scripts/map-fps.sh` runs
   the loop and prints min, p10, median and max. A Pixel 4a holds 40 to 55 fps panning at browse
   zoom.
 - A phone throttles after a few minutes. Check `dumpsys thermalservice` and alternate A and B
