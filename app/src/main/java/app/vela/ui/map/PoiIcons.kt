@@ -98,10 +98,12 @@ object PoiIcons {
         // bus-look stand-ins the stop layer adds under these names.
         style.addImage(STOP_METRO_IMG, stopBadge(tf, 0xe533))
         style.addImage(STOP_TRAIN_IMG, stopBadge(tf, 0xe534))
+        style.addImage(STOP_TRAM_IMG, stopBadge(tf, 0xe571))
     }
 
     const val STOP_METRO_IMG = "vela-transit-stop-metro"
     const val STOP_TRAIN_IMG = "vela-transit-stop-train"
+    const val STOP_TRAM_IMG = "vela-transit-stop-tram"
 
     /** A 40 px station badge: white rim, transit-blue rounded square, a white Material glyph. */
     private fun stopBadge(tf: Typeface, codepoint: Int): Bitmap {

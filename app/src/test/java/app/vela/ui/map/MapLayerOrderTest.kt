@@ -205,7 +205,10 @@ class MapLayerOrderTest {
         /** Every optional layer: transit lines and labels, bike share, drawings, a GPX track,
          *  route stop numbers, painted roads, a transit preview, deep imagery. */
         fun everything(): Model {
-            place(L("vela-transit-lines", "line"), MapLayerOrder.transitLines(stack))
+            place(L("vela-transit-lines-low-casing", "line"), MapLayerOrder.transitLines(stack))
+            place(L("vela-transit-lines-low", "line"), MapLayerOrder.Slot.Above("vela-transit-lines-low-casing"))
+            place(L("vela-transit-lines-casing", "line"), MapLayerOrder.Slot.Above("vela-transit-lines-low"))
+            place(L("vela-transit-lines", "line"), MapLayerOrder.Slot.Above("vela-transit-lines-casing"))
             place(L("vela-transit-labels", "symbol"), MapLayerOrder.transitLabels(stack))
             place(L("vela-bikeshare", "symbol"), MapLayerOrder.bikeShare(stack, MapLayerOrder.TRANSIT_STOPS))
             var shape = MapLayerOrder.shapes(stack)
