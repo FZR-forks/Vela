@@ -9050,10 +9050,22 @@ is on screen (`nonTransitRouteUp` in `MapSurface`): orange and red lines read as
   and multi-color tram systems keep their feed colors. While the colored metro/tram overlay is
   active, the basemap's raw `*_transit_rail` tracks hide underneath so they do not double up under
   the smooth overlay.
-- When "Highlight transit lines" is on, rail and subway stations on `vela-osm-stations` appear
-  earlier (from z11.5 instead of z13), tram stops appear from z13.8 with a dedicated tram badge
-  (`PoiIcons.STOP_TRAM_IMG`), and `vela-transit-stops` fetches and draws stations and tram stops
-  from z14 (keeping bus stops held back until z16).
+- When "Highlight transit lines" is on, `vela-transit-stops` fetches rail and metro stations from
+  z10.4 (1 mi, with tight 0.15x padding and bus stops filtered out below z14.5 before grouping and
+  caching), builds its GeoJSON off the main thread, and reveals tiers progressively with smooth GPU
+  opacity fades like Google Maps: mainline rail hubs (long-distance/high-speed/night-rail priority
+  0, standalone regional rail priority 1) and suburban/S-Bahn or tram-train stations (priority
+  2/2.5) from z10.4, subway/U-Bahn from z12, tram stops from z13 (1000 ft), and bus stops from z15
+  (200 ft), with collision enabled (`iconAllowOverlap = false`) so major hubs always place cleanly
+  at city zooms and station names fade in from z12.5 (hubs), z13.8 (suburban/metro), z15.0 (trams),
+  and z17.0 (buses). `TransitStationBadges` resolves each stop's region from `RegionPolys` (or the
+  GTFS feed's ISO country prefix) and selects regional vector badges in `PoiIcons` (Germany `S`/`U`,
+  `[train][S][tram]` for tram-train/Stadtbahn hybrids, `[train][S]`/`[train][S][U]` for regional
+  interchanges, and `[train][S][DB]`/`[train][DB]` reserved for mainline long-distance/high-speed
+  hubs; Austria blue `U`/`S`; UK London Underground roundel and National Rail; France `M`/`RER`;
+  European red `M`; Danish `S`/`M`; Nordic `T`; and Google Maps' slate `#4A6276` hub/train/tram
+  circles globally); offline `vela-osm-stations` stations adopt the same regional icons for the
+  viewport's country.
 - Before handing GeoJSON to MapLibre on a background worker (`Dispatchers.Default`), disabled kinds
   are filtered out, twin directional tracks (5-20 m apart along the same heading), shared tram
   avenue segments, and overlapping regional corridors collapse to one centerline per corridor
