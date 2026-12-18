@@ -72,7 +72,7 @@ GrapheneOS and other ROMs with no GMS. License GPLv3. Distribution is F-Droid an
 | Fuel prices on gas stations | US: Google's search reply. UK: the government's Fuel Finder, trimmed and hosted on the `fuel-gb` release (5.8) | US: in the search. UK: no | UK: the last file downloaded |
 | Bridge openings (Netherlands) | NDW open data, `planningsfeed_brugopeningen` | No | No |
 | Transit boards and stop icons | Transitous (open GTFS + GTFS-Realtime); a Google-listed stop Transitous does not cover falls back to the stop's Google page | Only as the fallback | Last board seen, cached areas |
-| Transit directions | Google's transit page; Transitous' planner (`/api/v1/plan`) when Google is off, answers nothing, or answers with walking only | Yes, unless Google is off | No |
+| Transit directions | Transitous' planner (`/api/v1/plan`) first (direct HTTP JSON with realtime delays and ride paths); Google's hidden transit page as fallback where Transitous has no coverage or for "last available" without an explicit time | Only as the fallback | No |
 | Bike-share stations | Transitous (`/api/v1/rentals`, the operators' GBFS feeds), behind a layer that is off by default (section 8) | No | No |
 | Bike-share trips | Transitous' planner (`/api/v1/plan` with `RENTAL`), behind the Bike tab's "Bike share" chip, off by default (section 8) | No | No |
 | Street View | Google keyless pano metadata and tiles, rendered in-app | Yes | Viewed panoramas |
@@ -9053,7 +9053,7 @@ The Transitous address, an off switch and the dials named below are in the remot
 | Departure boards | Transitous: every route at a stop, realtime lateness, agency colors. Google's place page, which embeds as little as one route at a hub, is the fallback. A realtime time more than `Transitous.EARLY_DOUBT_S` (180 s) before its timetable time is replaced by the timetable time and loses its realtime mark (`trustLive`), on boards, trip stop lists and planned legs: a vehicle waiting to start its run is predicted as already on its way. |
 | Stop icons | Transitous positions from z15 (`transitStopsMinZoom`, 15 to 18); OSM basemap icons without coverage, and the basemap's rail and subway stations from z13. A tapped icon opens its board by stop id. The box is asked through `ViewFetch` (bike-share stations below), so a request that is out lands before the next view is asked. |
 | Route stop list | The run's own stops (`/trip` by the tapped run); the Google itinerary as fallback, its ride of the tapped line only (`BoardRide.pick`: the board label equals the line's name or its first token, nearest boarding wins). No ride of that line shows no list ("Route details unavailable"). |
-| Directions | Google's page, for traffic-aware times; `Transitous.plan` when Google is off, answers nothing, or answers with walking only. After a walk-only answer the planner's itineraries that ride something are listed first and Google's walk last (`TransitOrder.ridesBeforeWalk`); Google's feed misses lines the open feeds carry (Niš's suburban lines). |
+| Directions | `Transitous.plan` first (`TransitOrder.preferPlannerFirst`), for single-request HTTP speed, realtime delays and full ride geometry; Google's hidden page as fallback where the planner has no coverage or for "last available" without an explicit time. After a Google walk-only answer the planner's itineraries that ride something are listed first and Google's walk last (`TransitOrder.ridesBeforeWalk`). |
 | Bike-share stations | Transitous `/api/v1/rentals` from z15, behind the "Bike share" layer, off by default. A tapped station opens a sheet with its counts. |
 | Bike-share trips | Transitous `/api/v1/plan` with `RENTAL`, on the Bike tab above the bike routes, behind its "Bike share" chip, off by default. |
 
@@ -9618,7 +9618,10 @@ OpenStreetMap's own station objects decide.
 
 - `WebDirectionsFetcher` loads Google's `maps/dir` page in a hidden WebView, in the app's
   language (the reviews page's rule). Dial `transitAppLanguage` 0 returns every install to
-  English.
+  English. Visual subresources (`WebDirectionsResourceFilter`: map tiles, photos, fonts,
+  stylesheets, media) are blocked, `window.APP_INITIALIZATION_STATE` is cleared before load, and
+  extraction starts on `onPageCommitVisible` (polling every 150 ms) instead of waiting past
+  `onPageFinished`.
 - Its `data` is `!4m2!4m1!3e3`, or with n option entries `!4m{n+3}!4m{n+2}!2m{n}!<entries>!3e3`:
   the `!4m` wrappers are descendant counts. Entries in order: route preference `!4e{v}` (2 fewer
   transfers, 3 less walking, nothing for best), preferred vehicles `!5e{k}`, the time block.

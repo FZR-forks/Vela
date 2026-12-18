@@ -61,4 +61,13 @@ class TransitOrderTest {
         assertEquals("W", TransitOrder.pick(listOf(googleWalk))?.durationText)
         assertEquals(null, TransitOrder.pick(emptyList()))
     }
+
+    @Test
+    fun `planner runs first except for last-available without an explicit time`() {
+        assertEquals(true, TransitOrder.preferPlannerFirst(0, null))
+        assertEquals(true, TransitOrder.preferPlannerFirst(1, 1_700_000_000L))
+        assertEquals(true, TransitOrder.preferPlannerFirst(2, 1_700_000_000L))
+        assertEquals(false, TransitOrder.preferPlannerFirst(3, null))
+        assertEquals(true, TransitOrder.preferPlannerFirst(3, 1_700_000_000L))
+    }
 }
