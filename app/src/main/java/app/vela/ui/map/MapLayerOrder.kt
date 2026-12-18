@@ -173,7 +173,7 @@ object MapLayerOrder {
         Group("drawing labels and points", 175, setOf("vela-shapes-label", "vela-shapes-area-label", "vela-shapes-dots")),
         Group("stations", 180, setOf("vela-osm-stations", "vela-bikeshare", TRANSIT_STOPS)),
         Group("location", 185, setOf("vela-me-accuracy", "vela-me-accuracy-edge", "vela-me-arrow", "vela-me")),
-        Group("on top", 190, setOf("vela-preview", "vela-route-bubbles", "vela-nav-exit", NAV_TURN, "vela-nav-roadlabels-fade")),
+        Group("on top", 190, setOf("vela-transit-prev-names", "vela-transit-prev-names-e", "vela-transit-prev-badges", "vela-preview", "vela-route-bubbles", "vela-nav-exit", NAV_TURN, "vela-nav-roadlabels-fade")),
         Group("car map marks", 190, CAR_MARKS.toSet()),
     )
 
@@ -388,6 +388,9 @@ object MapLayerOrder {
         stack.firstOf("vela-transit")?.let { Slot.Above(it) } ?: transit(stack)
 
     fun transitLabels(stack: LayerStack): Slot = stack.firstOf(AMBIENT)?.let { Slot.Below(it) } ?: Slot.Top
+
+    /** A drawn transit trip's stop names and line badges: over every label, so they are placed first. */
+    fun transitTrip(): Slot = Slot.Top
 
     /** The imagery: above the roads and buildings, where the basemap's geometry ends. */
     fun satellite(stack: LayerStack): Slot =

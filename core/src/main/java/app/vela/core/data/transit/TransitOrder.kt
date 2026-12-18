@@ -23,6 +23,10 @@ object TransitOrder {
         return if (rides.isEmpty()) walk else byPreference(rides, pref) + walk
     }
 
+    /** The trip the chooser picks by itself: the first that rides something, in the order the trips
+     *  came (the source's own best first), or the first one when every trip is a walk. */
+    fun pick(trips: List<TransitItinerary>): TransitItinerary? = trips.firstOrNull(::rides) ?: trips.firstOrNull()
+
     private fun rides(t: TransitItinerary) = t.lines.isNotEmpty() || t.steps.any { it.mode != TransitMode.WALK }
 
     /** "1 hr 5 min" / "7 min" / "2 h" -> minutes; 0 when unreadable. */

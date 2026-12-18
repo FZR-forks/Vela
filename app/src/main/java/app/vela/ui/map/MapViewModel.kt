@@ -87,6 +87,9 @@ data class TransitNavState(
     val itinerary: TransitItinerary,
     val stepIndex: Int = 0,
     val arrived: Boolean = false,
+    val originName: String = "",
+    val originIsMe: Boolean = false,
+    val destinationName: String = "",
 ) {
     val step: TransitStep? get() = itinerary.steps.getOrNull(stepIndex)
     val isLastStep: Boolean get() = stepIndex >= itinerary.steps.lastIndex
@@ -305,9 +308,12 @@ data class MapUiState(
     // prefetched in the background by [MapViewModel.prefetchModeEtas]. Missing = not known yet.
     val modeEtas: Map<TravelMode, String> = emptyMap(),
     val transitNav: TransitNavState? = null,
-    // The transit itinerary whose drill-down row is EXPANDED in the chooser — the map draws its
-    // legs (issue #233: colored ride lines through the stops, dotted walk links) while it's open.
+    // The transit itinerary drawn on the map in the chooser (issue #233: colored ride lines
+    // through the stops, dotted walk links).
     val transitPreview: TransitItinerary? = null,
+    // The transit itinerary open in the dedicated Google Maps-style route detail view; null shows
+    // the transit trip list.
+    val transitDetail: TransitItinerary? = null,
     // A transit stop's live departure board (keyless, from the station's own place page).
     val stopDepartures: app.vela.core.model.StopDepartures? = null,
     val stopDeparturesLoading: Boolean = false,
@@ -5399,7 +5405,7 @@ class MapViewModel @Inject constructor(
         _state.update {
             it.copy(
                 routes = emptyList(), activeRoute = null, directionsOpen = false, flockOnRoute = emptyList(),
-                transit = emptyList(), transitLoading = false, modeEtas = emptyMap(),
+                transit = emptyList(), transitLoading = false, transitPreview = null, transitDetail = null, modeEtas = emptyMap(),
                 showSteps = false, previewStepIndex = null,
                 directionsOrigin = null, pickingOrigin = false, pickingDest = false, directionsReversed = false,
                 directionsWaypoints = emptyList(), pickingStop = false, pickOnMap = null,
@@ -7314,7 +7320,7 @@ class MapViewModel @Inject constructor(
         // the habit IS the setting (user 2026-07-11).
         appContext.getSharedPreferences("vela_settings", android.content.Context.MODE_PRIVATE)
             .edit().putString("travel_mode", mode.name).apply()
-        _state.update { it.copy(travelMode = mode) }
+        _state.update { it.copy(travelMode = mode, transitDetail = null) }
         route(mode)
     }
 
@@ -8049,18 +8055,23 @@ class MapViewModel @Inject constructor(
      *  WebView ([WebDirectionsFetcher]) rather than the OkHttp data source. We
      *  clear the driving route line while it loads — transit shows a results
      *  board, not a single drawn path. */
-    /** A drill-down row expanded/collapsed in the transit chooser — the map draws the expanded
-     *  itinerary's legs (issue #233). Collapsing only clears the preview if that row still owns
-     *  it, so expanding B then collapsing A can't blank B's drawing. */
+    /** A trip opened in the transit chooser is the picked one: the map draws its legs (issue #233).
+     *  Folding it up keeps it picked, so a trip is always on the map while the list has one. */
     fun onTransitRowExpanded(itin: TransitItinerary, expanded: Boolean) {
-        _state.update {
-            when {
-                expanded -> it.copy(transitPreview = itin)
-                it.transitPreview === itin -> it.copy(transitPreview = null)
-                else -> it
-            }
-        }
-        if (expanded) shapeTransitLegs(itin)
+        if (!expanded) return
+        _state.update { it.copy(transitPreview = itin) }
+        shapeTransitLegs(itin)
+    }
+
+    /** Open the dedicated route detail view for [itin] and draw it on the map. */
+    fun openTransitDetail(itin: TransitItinerary) {
+        _state.update { it.copy(transitPreview = itin, transitDetail = itin) }
+        shapeTransitLegs(itin)
+    }
+
+    /** Return from the transit route detail view to the transit trip list, keeping the trip drawn. */
+    fun closeTransitDetail() {
+        _state.update { it.copy(transitDetail = null) }
     }
 
     private var transitShapeJob: Job? = null
@@ -8121,6 +8132,32 @@ class MapViewModel @Inject constructor(
         val demo = app.vela.ui.DemoClock.epochSec()
         val timeMode = if (timeModeIn == 0 && demo != null) 1 else timeModeIn
         val timeEpochSec = if (timeModeIn == 0 && demo != null) demo else timeEpochSecIn
+        // One transit page per question, not two. Opening Directions prefetches a transit time for
+        // the mode chip, and tapping Transit then asked for the same itineraries again: two
+        // hidden-WebView loads of one Google URL, serialized behind the one view, so the user waited
+        // through both, and when the second failed the chip showed a transit time over a list that
+        // said there was none. A question already being answered is joined, and an answer is reused
+        // for a couple of minutes. An empty answer is never kept: that is the failure path, and
+        // keeping it would take away the retry.
+        val key = listOf(
+            origin.lat, origin.lng, dest.lat, dest.lng,
+            timeMode, timeEpochSec, prefer.sorted().joinToString(","), routePref, googleOff(),
+        ).joinToString("|")
+        val now = android.os.SystemClock.elapsedRealtime()
+        transitMemo?.let { (memoKey, at, trips) -> if (memoKey == key && now - at < TRANSIT_MEMO_MS) return trips }
+        transitInFlight?.let { (k, job) -> if (k == key && job.isActive) return job.await() }
+        val job = viewModelScope.async { transitTripsFetch(origin, dest, timeMode, timeEpochSec, prefer, routePref) }
+        transitInFlight = key to job
+        val trips = job.await()
+        if (transitInFlight?.second === job) transitInFlight = null
+        if (trips.isNotEmpty()) transitMemo = Triple(key, android.os.SystemClock.elapsedRealtime(), trips)
+        return trips
+    }
+
+    private var transitMemo: Triple<String, Long, List<app.vela.core.model.TransitItinerary>>? = null
+    private var transitInFlight: Pair<String, kotlinx.coroutines.Deferred<List<app.vela.core.model.TransitItinerary>>>? = null
+
+    private suspend fun transitTripsFetch(origin: LatLng, dest: LatLng, timeMode: Int, timeEpochSec: Long?, prefer: Set<Int>, routePref: Int): List<app.vela.core.model.TransitItinerary> {
         val google = if (googleOff()) emptyList() else runCatching { webDirections.transit(origin, dest, timeMode, timeEpochSec, prefer, routePref) }.getOrDefault(emptyList())
         val walkOnly = app.vela.core.data.transit.TransitOrder.walkOnly(google)
         if (google.isNotEmpty() && !walkOnly) return google
@@ -8137,17 +8174,20 @@ class MapViewModel @Inject constructor(
     }
 
     private fun routeTransit(origin: LatLng, dest: LatLng, timeMode: Int = 0, timeEpochSec: Long? = null, etaKey: String? = null) {
-        _state.update { it.copy(routes = emptyList(), activeRoute = null, transit = emptyList(), transitLoading = true, transitPreview = null, status = null) }
+        _state.update { it.copy(routes = emptyList(), activeRoute = null, transit = emptyList(), transitLoading = true, transitPreview = null, transitDetail = null, status = null) }
         val prefer = _state.value.transitPrefer
         val routePref = _state.value.transitRoutePref
         viewModelScope.launch {
             val trips = transitTrips(origin, dest, timeMode, timeEpochSec, prefer, routePref)
+            // The best trip is picked and drawn at once, the way a drive draws its fastest route.
+            val pick = app.vela.core.data.transit.TransitOrder.pick(trips)
             _state.update {
                 if (it.travelMode != TravelMode.TRANSIT) it // user switched away mid-load
                 // No trips is said in the sheet's transit list. No banner: it stayed over the search
                 // and the map after the sheet closed (issue #1132).
-                else it.copy(transit = trips, transitLoading = false)
+                else it.copy(transit = trips, transitLoading = false, transitPreview = pick)
             }
+            if (pick != null && _state.value.transitPreview === pick) shapeTransitLegs(pick)
             if (etaKey != null) {
                 trips.firstOrNull()?.durationText?.let { publishModeEta(etaKey, TravelMode.TRANSIT, transitChipText(it)) }
                 val s = _state.value
@@ -8255,9 +8295,23 @@ class MapViewModel @Inject constructor(
     fun startTransitNav(itin: TransitItinerary) {
         if (itin.steps.isEmpty()) return
         transitLegArmed = false
-        _state.update { it.copy(transitNav = TransitNavState(itin, 0), directionsOpen = false, selected = null) }
+        val st = _state.value
+        val originLabel = if (st.directionsReversed) (st.selected?.name ?: appContext.getString(R.string.mapscreen_place))
+        else (st.directionsOrigin?.name ?: appContext.getString(R.string.mapscreen_your_location))
+        val originIsMe = !st.directionsReversed && st.directionsOrigin == null
+        val destLabel = if (st.directionsReversed) (st.directionsOrigin?.name ?: appContext.getString(R.string.mapscreen_your_location))
+        else (st.selected?.name ?: appContext.getString(R.string.mapscreen_destination))
+        val initialIdx = app.vela.core.nav.TransitProgress.locateForwardLeg(itin.steps, st.myLocation, 0) ?: 0
+        _state.update {
+            it.copy(
+                transitNav = TransitNavState(itin, initialIdx, originName = originLabel, originIsMe = originIsMe, destinationName = destLabel),
+                directionsOpen = false,
+                transitDetail = null,
+                selected = null,
+            )
+        }
         startLocation()
-        itin.steps.firstOrNull()?.let { voice.speak(transitStepSpoken(it), interrupt = true) }
+        itin.steps.getOrNull(initialIdx)?.let { voice.speak(transitStepSpoken(it), interrupt = true) }
         // The notification that carries the trip with the phone in a pocket (issue #880).
         transitAlertedLeg = -1
         app.vela.service.TransitGuide.onEnd = { endTransitNav() }
@@ -8350,6 +8404,14 @@ class MapViewModel @Inject constructor(
     private fun maybeAdvanceTransitNav(here: LatLng) {
         val tn = _state.value.transitNav ?: return
         if (tn.arrived) return
+        // If GPS jumped ahead onto a later train (e.g. tunnel exit or starting mid-ride), catch up.
+        val caughtUp = app.vela.core.nav.TransitProgress.locateForwardLeg(tn.itinerary.steps, here, tn.stepIndex)
+        if (caughtUp != null) {
+            transitLegArmed = false
+            _state.update { it.copy(transitNav = tn.copy(stepIndex = caughtUp)) }
+            tn.itinerary.steps.getOrNull(caughtUp)?.let { voice.speak(transitStepSpoken(it), interrupt = true) }
+            return
+        }
         val step = tn.step ?: return
         val end = (if (step.line != null) step.alightStop?.location else step.walkTo) ?: return
         val d = here.distanceTo(end)
@@ -12449,6 +12511,7 @@ class MapViewModel @Inject constructor(
         // solidly on-route, keep advancing along the route at the last speed (decaying) so the
         // puck, banner, ETA and voice keep working through the outage - Google's behavior.
         const val DR_START_MS = 3_500L    // feed gap before synthesis starts (the view's own 3 s blind reckon covers less)
+        const val TRANSIT_MEMO_MS = 120_000L // a transit answer is reused this long for the same question
         const val DR_DECAY_S = 60.0       // the assumed speed decays with this tau (no evidence we're still moving)
         const val DR_MIN_SPEED = 1.5      // stop synthesizing below this (and never start from a standstill)
         const val DR_MAX_M = 3_000.0      // hard cap on blind travel - longer than any common tunnel, short enough to bound a wrong guess

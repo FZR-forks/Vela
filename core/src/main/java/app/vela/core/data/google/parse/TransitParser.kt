@@ -88,9 +88,72 @@ object TransitParser {
             // trip[13] = [seconds, "10 min", seconds]: how often the service runs, present only
             // where the lines have a headway (checked on London, New York and SF trips).
             frequencyText = trip.at(13, 1).str()?.takeIf { (trip.at(13, 0).long() ?: 0L) in 60L..10_800L },
-            lines = withRideColors(mergeAlternativeLines(parseLines(t.at(14)), steps.mapNotNull { it.line?.name }), steps),
+            lines = ridesOnBadges(t.at(14), steps)
+                ?: withRideColors(mergeAlternativeLines(parseLines(t.at(14)), steps.mapNotNull { it.line?.name }), steps),
             steps = steps,
         )
+    }
+
+    /** The summary badges as Google groups them, one line per ride of [steps]; see [badgeRides].
+     *  Null when they do not line up with the rides. */
+    internal fun ridesOnBadges(badges: JsonElement?, steps: List<TransitStep>): List<TransitLine>? {
+        val ridden = steps.mapNotNull { it.line }
+        val rides = badgeRides(badges)?.takeIf { ridden.isNotEmpty() && it.size == ridden.size } ?: return null
+        return rides.mapIndexed { i, choices ->
+            val own = ridden[i]
+            // The icon of a line drawn as a bullet names no vehicle; its leg does.
+            val lines = withRideColors(choices, steps).map { if (it.mode == TransitMode.GENERIC) it.copy(mode = own.mode) else it }
+            oneLine(lines, lines.firstOrNull { it.name == own.name } ?: return null)
+        }
+    }
+
+    /** The [choices] for one ride as one line in the colors of the one [ridden]. */
+    private fun oneLine(choices: List<TransitLine>, ridden: TransitLine): TransitLine =
+        if (choices.size == 1) ridden
+        else ridden.copy(name = choices.joinToString(" / ") { it.name }, choices = choices)
+
+    /** The badge row read entry by entry: the lines that can be taken for each ride, in order.
+     *  An entry is tagged by its first number: 1 a walk, 4 a vehicle icon, 5 a line (a colored
+     *  name, or an icon that is the line's own), 9 a change to the next part of the trip, 10 "or
+     *  this line". A vehicle icon stands until the next one, so it is sent once for S1, S2, S3.
+     *  Null when the row is not made of such entries. */
+    internal fun badgeRides(badges: JsonElement?): List<List<TransitLine>>? {
+        val entries = badges.arr() ?: return null
+        if (entries.any { it.at(0).int() == null }) return null
+        val rides = mutableListOf(mutableListOf<TransitLine>())
+        var vehicle: JsonElement? = null
+        var bullet: JsonElement? = null // a line's own icon, waiting for the name that may follow it
+        fun add(name: String, fill: String? = null, ink: String? = null, lineIcon: String? = null) {
+            val icon = bullet ?: vehicle
+            if (rides.last().none { it.name == name }) rides.last() += TransitLine(
+                name, modeOfIcons(listOfNotNull(icon.at(2, 1).str())), fill?.takeIf { it.startsWith("#") }, ink?.takeIf { it.startsWith("#") },
+                networkIcon = if (lineIcon == null) signOf(icon) else null, lineIcon = lineIcon,
+            )
+            bullet = null
+        }
+        fun flush() = bullet?.let { add(it.at(2, 1).str()!!.substringAfterLast('/').removeSuffix(".png"), lineIcon = signOf(it)) }
+        for (e in entries) when (e.at(0).int()) {
+            9 -> { flush(); rides += mutableListOf<TransitLine>(); vehicle = null }
+            10 -> flush()
+            4 -> { flush(); vehicle = e }
+            5 -> {
+                val name = e.at(1, 0).str()?.trim()?.takeIf { it.length in 1..60 }
+                if (name != null) add(name, e.at(1, 2).str(), e.at(1, 3).str())
+                else { flush(); bullet = e.takeIf { it.at(2, 1).str()?.let { f -> "/" in f && f.endsWith(".png") } == true } }
+            }
+        }
+        flush()
+        return rides.filter { it.isNotEmpty() }
+    }
+
+    /** A network's own icon starts with its country: `de-sbahn.png`, `us-ny-mta/A.png`. The generic
+     *  ones (`rail2.png`) do not, and Vela has its own glyphs for those. */
+    private val OWN_ICON = Regex("^[a-z]{2}[a-z0-9]*[-/].+")
+
+    /** The address of an icon entry's picture when it is a network's own, on Google's static host. */
+    private fun signOf(entry: JsonElement?): String? {
+        if (entry.at(2, 1).str()?.let(OWN_ICON::matches) != true) return null
+        return entry.at(2, 4, 0, 0).str()?.takeIf { it.startsWith("//maps.gstatic.com/") && it.endsWith(".svg") }?.let { "https:$it" }
     }
 
     /** Reconcile the summary badges against the REAL ride legs (issue #234): a direct connection
@@ -98,7 +161,8 @@ object TransitParser {
      *  and rendering them sequentially read as a journey with transfers. When the badges
      *  outnumber the rides, cluster each badge onto its nearest ride (by document order around
      *  the position where that ride's own line appears) and merge each cluster into one
-     *  slash-joined badge in the ridden line's colors - Google's "any of these" presentation.
+     *  line in the ridden line's colors that keeps every choice - Google's "any of these"
+     *  presentation. For a badge row [badgeRides] cannot read.
      *  Any ride line missing from the badges means the shapes don't line up; keep the original
      *  list rather than guess. */
     internal fun mergeAlternativeLines(lines: List<TransitLine>, rideNames: List<String>): List<TransitLine> {
@@ -115,9 +179,7 @@ object TransitParser {
             groups[g].add(line)
         }
         return groups.mapIndexed { k, group ->
-            val ride = lines[matchIdx[k]]
-            if (group.size == 1) group[0]
-            else ride.copy(name = group.joinToString(" / ") { it.name })
+            oneLine(group, lines[matchIdx[k]])
         }
     }
 
@@ -186,7 +248,11 @@ object TransitParser {
         // The whole leg is handed over for mode inference: the generic vehicle icon
         // ("subway2.png") sits OUTSIDE the badge node, so [14] alone cannot tell a subway from
         // anything else (issue #284, live NYC capture).
-        val line = parseLines(sum.at(14), leg).firstOrNull()
+        val line = parseLines(sum.at(14), leg).firstOrNull()?.let { l ->
+            // The icon beside the name is this line's own; the leg's others include the walks'.
+            val own = badgeRides(sum.at(14))?.firstOrNull()?.firstOrNull { it.name == l.name }
+            l.copy(mode = own?.mode?.takeIf { it != TransitMode.GENERIC } ?: l.mode, networkIcon = own?.networkIcon, lineIcon = own?.lineIcon)
+        }
         val stops = leg.at(5) // present on ride legs only
         val board = parseStopTime(stops.at(0))
         val alight = parseStopTime(stops.at(1))
@@ -410,32 +476,37 @@ object TransitParser {
         // so a subway leg was reported as a bus. Columbus, Bushwick and Brisbane are the same trap.
         // Filenames are language-neutral and Google names them per mode: bus2.png, subway2.png,
         // rail.png, tram.png, ferry.png, walk.png.
-        val hay = StringBuilder()
-        // Agency-scoped line icons ("jp2ltr-v2/osaka-metro/M.png"), kept apart from the filenames:
-        // they are consulted only when no generic vehicle icon names the mode (see below).
-        val agency = StringBuilder()
+        val icons = ArrayList<String>()
         fun walk(n: JsonElement) {
             when (n) {
                 is JsonArray -> n.forEach(::walk)
                 else -> n.str()?.let {
-                    if (it.endsWith(".png") || it.endsWith(".svg")) {
-                        // Keep only the filename: an agency line icon (us-ny-mta/2.png) must not
-                        // contribute its operator name to the mode guess.
-                        hay.append(it.substringAfterLast('/')).append(' ')
-                        if (it.endsWith(".png") && !it.startsWith("//") && "/" in it) agency.append(it.lowercase()).append(' ')
-                    }
+                    if (it.endsWith(".png") || it.endsWith(".svg")) icons += it
                 }
             }
         }
         walk(node)
-        val s = hay.toString().lowercase()
-        val a = agency.toString()
+        return modeOfIcons(icons)
+    }
+
+    private fun modeOfIcons(icons: List<String>): TransitMode {
+        // Keep only the filename: an agency line icon (us-ny-mta/2.png) must not contribute its
+        // operator name to the mode guess.
+        val names = icons.map { it.substringAfterLast('/').lowercase() }
+        val s = names.joinToString(" ")
+        // Agency-scoped line icons ("jp2ltr-v2/osaka-metro/M.png"), kept apart from the filenames:
+        // they are consulted only when no generic vehicle icon names the mode (see below).
+        val a = icons.filter { it.endsWith(".png") && !it.startsWith("//") && "/" in it }.joinToString(" ").lowercase()
         return when {
             "bus" in s -> TransitMode.BUS
             "subway" in s -> TransitMode.SUBWAY
             "tram" in s -> TransitMode.TRAM
             "rail" in s || "train" in s -> TransitMode.TRAIN
             "ferry" in s -> TransitMode.FERRY
+            // A network with an icon of its own names itself and no vehicle: de-sbahn, de-db (long
+            // distance), de-metro, at-wiener-linien-metro, us-sf-bart.
+            "sbahn" in s || "de-db" in s -> TransitMode.TRAIN
+            "metro" in s || "ubahn" in s || "underground" in s || "bart." in s -> TransitMode.SUBWAY
             // JAPAN (issue #674): a ridden leg there carries NO generic vehicle icon, only the
             // operator's own ("jp-jr-shinkansen-blue.png", "jp2ltr-v2/jr-west-kansai/A.png"), and
             // the walk icons of the transfers around it, so every train drew as a walk. The
@@ -445,8 +516,8 @@ object TransitParser {
             a.contains("metro") || a.contains("subway") -> TransitMode.SUBWAY
             a.contains("jp2ltr") || a.contains("jp-jr") -> TransitMode.TRAIN
             // A line icon with no mode anyone named is still something you ride.
-            a.isNotBlank() -> TransitMode.GENERIC
-            "walk" in s -> TransitMode.WALK
+            // A walk only when no other icon is there: an icon nobody can classify is a ride too.
+            names.isNotEmpty() && names.all { it.startsWith("walk") || it.startsWith("maneuver") } -> TransitMode.WALK
             else -> TransitMode.GENERIC
         }
     }

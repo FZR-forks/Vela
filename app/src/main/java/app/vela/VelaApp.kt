@@ -43,6 +43,7 @@ class VelaApp : Application(), coil.ImageLoaderFactory {
                 .apply { interceptors().add(0, app.vela.core.net.GoogleTransport.imageHeaders) }
                 .build()
         }
+        .components { add(coil.decode.SvgDecoder.Factory()) }
         .memoryCache {
             coil.memory.MemoryCache.Builder(this)
                 .maxSizeBytes(if (app.vela.ui.MemoryPressure.lowRam) 16 * 1024 * 1024 else 48 * 1024 * 1024)
