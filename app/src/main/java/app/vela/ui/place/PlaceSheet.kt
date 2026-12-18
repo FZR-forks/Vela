@@ -4206,50 +4206,94 @@ internal fun shareText(context: Context, text: String) {
 /** A result card's Share. */
 internal fun sharePlace(context: Context, place: Place) = shareText(context, sharePlaceText(place))
 
-/** The Menu tab: the menu-tagged gallery photos as a browsable 2-up grid (tap → full-screen).
- *  Only mounted when the place HAS menu photos, so no empty state is needed. Plain Column of
- *  chunked rows, not a lazy grid — the sheet body already scrolls, and menu sets are tens of
- *  photos at most. Each tile carries the photo's upload date as a corner stamp when the
- *  gallery scrape had one — a menu shot's age says whether the prices still hold
- *  (user 2026-07-11); the full-screen viewer shows the same date in its caption. */
+/** The Menu tab: optional restaurant menu link at the top, a loading indicator while the gallery
+ *  walk streams Menu photos in, and the menu-tagged photos as a browsable 2-up grid (tap ->
+ *  full-screen). Each tile carries the photo's upload date as a corner stamp when known. */
 @Composable
-private fun MenuTab(place: Place, menuIndices: List<Int>, dim: Color, onOpen: (Int) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        menuIndices.chunked(2).forEach { rowIdx ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                rowIdx.forEach { i ->
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(150.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(dim.copy(alpha = 0.2f))
-                            .dpadHighlight(RoundedCornerShape(12.dp))
-                            .clickable { onOpen(i) },
-                    ) {
-                        PlacePhoto(
-                            url = place.photoUrls.getOrNull(i),
-                            contentDescription = stringResource(R.string.place_photo_number, i + 1),
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        place.photoDates.getOrNull(i)?.let { date ->
-                            Text(
-                                date,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(6.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black.copy(alpha = 0.55f))
-                                    .padding(horizontal = 7.dp, vertical = 3.dp),
-                            )
-                        }
+private fun MenuTab(
+    place: Place,
+    menuIndices: List<Int>,
+    loading: Boolean,
+    ink: Color,
+    dim: Color,
+    onOpen: (Int) -> Unit,
+) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        place.menuUrl?.let { url ->
+            val host = remember(url) { runCatching { Uri.parse(url).host?.removePrefix("www.") }.getOrNull().orEmpty() }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(dim.copy(alpha = 0.1f))
+                    .dpadHighlight(RoundedCornerShape(12.dp))
+                    .clickable {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Sym.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.place_view_menu), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = ink)
+                    if (host.isNotEmpty()) {
+                        Text(host, style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (rowIdx.size == 1) Spacer(Modifier.weight(1f))
+                Icon(Sym.OpenInNew, contentDescription = null, tint = dim, modifier = Modifier.size(18.dp))
             }
+        }
+        if (loading) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (menuIndices.isEmpty()) {
+                    Text(stringResource(R.string.place_loading_menu), style = MaterialTheme.typography.bodySmall, color = dim)
+                }
+            }
+        }
+        if (menuIndices.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                menuIndices.chunked(2).forEach { rowIdx ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        rowIdx.forEach { i ->
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(150.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(dim.copy(alpha = 0.2f))
+                                    .dpadHighlight(RoundedCornerShape(12.dp))
+                                    .clickable { onOpen(i) },
+                            ) {
+                                PlacePhoto(
+                                    url = place.photoUrls.getOrNull(i),
+                                    contentDescription = stringResource(R.string.place_photo_number, i + 1),
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                place.photoDates.getOrNull(i)?.let { date ->
+                                    Text(
+                                        date,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(6.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color.Black.copy(alpha = 0.55f))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (rowIdx.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        } else if (!loading && place.menuUrl == null) {
+            Text(stringResource(R.string.place_no_menu), style = MaterialTheme.typography.bodyMedium, color = dim, modifier = Modifier.padding(vertical = 8.dp))
         }
     }
 }
@@ -4451,20 +4495,40 @@ private fun PlaceTabs(
     val menuTabName = remember(place.photoCategories) {
         place.photoCategories.firstOrNull { cat -> cat != null && MENU_TAB_WORDS.any { cat.lowercase().contains(it) } }
     }
-    // Overview opens first; reviews load only once their tab is opened. Keyed by name, so a tab
-    // that arrives late never swaps the open one.
+    val isFoodPlace = remember(place.category, place.placeType) {
+        app.vela.ui.map.PoiIcons.groupFor(null, place.category, place.placeType) == "food"
+    }
+    val showMenuTab = app.vela.core.data.MenuPhotos.shouldShowMenuTab(
+        resolving = resolving,
+        photosHeld = photosHeld,
+        loadPhotos = app.vela.ui.LoadPhotos.on.value,
+        isFoodPlace = isFoodPlace,
+        hasMenuPhotos = menuIndices.isNotEmpty(),
+        hasMenuUrl = place.menuUrl != null,
+        canLoadCategories = onPhotoCategories != null,
+        currentlyOnMenu = selectedKey == "Menu",
+    )
+    // Overview opens first; reviews and menu load lazily once their tab is opened. Keyed by name,
+    // so a tab that arrives late never swaps the open one. Food places show Menu right after
+    // Overview, matching Google Maps.
     val tabs = buildList {
         add("Overview")
+        if (showMenuTab) add("Menu")
         if (!resolving && hasReviews) add("Reviews")
         // Decided from the first reply (a rated or reviewed place will have a gallery), so the tab
         // row never re-spaces itself when the photos land.
         val photoWorthy = place.photoUrls.isNotEmpty() || place.rating != null || place.reviewCount != null
         if (!resolving && !photosHeld && app.vela.ui.LoadPhotos.on.value && photoWorthy) add("Photos")
         if (!resolving && place.updates.size > 1) add("Updates")
-        if (!resolving && menuIndices.isNotEmpty() && app.vela.ui.LoadPhotos.on.value) add("Menu")
     }
     androidx.compose.runtime.SideEffect { onTabs(tabs) }
     val selected = tabs.indexOf(selectedKey).takeIf { it >= 0 } ?: 0
+    // Tapping a food place's Menu tab triggers the gallery category walk on demand.
+    LaunchedEffect(place.id, tabs[selected]) {
+        if (tabs[selected] == "Menu" && menuIndices.isEmpty() && onPhotoCategories != null) {
+            onPhotoCategories()
+        }
+    }
 
     Column(Modifier.padding(top = 12.dp)) {
         // In engaged reviews mode the panel takes the WHOLE sheet, so no tab bar above it.
@@ -4557,7 +4621,7 @@ private fun PlaceTabs(
                 "Updates" -> UpdatesSection(place.updates, ink, dim, title = false)
                 "Menu" -> {
                     var menuStart by remember(place.id) { mutableStateOf<Int?>(null) }
-                    MenuTab(place, menuIndices, dim) { i -> menuStart = i }
+                    MenuTab(place, menuIndices, photosLoading, ink, dim) { i -> menuStart = i }
                     menuStart?.let { start ->
                         PhotoGallery(
                             place.photoUrls,
