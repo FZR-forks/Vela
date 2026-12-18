@@ -93,33 +93,259 @@ object PoiIcons {
                 style.addImage("vela-poi-$key", marker(tf, codepoint, color))
             }
         }
-        // The transit stop badges for a station: a rounded square, so it reads apart from the round
-        // bus badge, with the subway or the railway glyph (both stand on rails). Replaces the
-        // bus-look stand-ins the stop layer adds under these names.
-        style.addImage(STOP_METRO_IMG, stopBadge(tf, 0xe533))
-        style.addImage(STOP_TRAIN_IMG, stopBadge(tf, 0xe534))
+        // Transit stop & regional station badges matching Google Maps' transit layer (universal
+        // slate hub/train/tram circles plus official regional signs like DE S/U/DB, AT U/S, UK
+        // Underground roundel & National Rail, FR M/RER, Nordic T, and European red M).
+        registerTransitStationBadges(tf, style)
     }
 
-    const val STOP_METRO_IMG = "vela-transit-stop-metro"
-    const val STOP_TRAIN_IMG = "vela-transit-stop-train"
+    const val STOP_HUB_IMG = app.vela.core.data.transit.TransitStationBadges.ICON_HUB
+    const val STOP_METRO_IMG = app.vela.core.data.transit.TransitStationBadges.ICON_METRO
+    const val STOP_TRAIN_IMG = app.vela.core.data.transit.TransitStationBadges.ICON_TRAIN
+    const val STOP_TRAM_IMG = app.vela.core.data.transit.TransitStationBadges.ICON_TRAM
 
-    /** A 40 px station badge: white rim, transit-blue rounded square, a white Material glyph. */
-    private fun stopBadge(tf: Typeface, codepoint: Int): Bitmap {
-        val s = 40
-        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+    private const val SLATE_TRANSIT = 0xFF4A6276.toInt()
+
+    private fun registerTransitStationBadges(tf: Typeface, style: Style) {
+        val badges = buildTransitStationBadges(tf)
+        for ((id, bmp) in badges) style.addImage(id, bmp)
+    }
+
+    /** Builds every universal and regional transit station map badge as crisp vector bitmaps. */
+    internal fun buildTransitStationBadges(tf: Typeface): Map<String, Bitmap> {
+        val b = app.vela.core.data.transit.TransitStationBadges
+        val hubCircle = circleGlyphBadge(tf, 0xe534, 46, SLATE_TRANSIT, 25f)
+        val trainCircle = circleGlyphBadge(tf, 0xe534, 38, SLATE_TRANSIT, 21f)
+        val trainSmall = circleGlyphBadge(tf, 0xe534, 36, SLATE_TRANSIT, 20f)
+        val metroSquare = roundedGlyphBadge(tf, 0xe533, 38, 0xFF1967D2.toInt(), 22f)
+        val tramCircle = circleGlyphBadge(tf, 0xe571, 36, SLATE_TRANSIT, 20f)
+        val tramSmall = circleGlyphBadge(tf, 0xe571, 32, SLATE_TRANSIT, 18f)
+
+        val deS = letterCircleBadge("S", 36, 0xFF008B44.toInt(), Color.WHITE, 21f)
+        val deSSmall = letterCircleBadge("S", 30, 0xFF008B44.toInt(), Color.WHITE, 17.5f)
+        val deU = letterSquareBadge("U", 36, 0xFF005293.toInt(), Color.WHITE, 21f)
+        val deUSmall = letterSquareBadge("U", 32, 0xFF005293.toInt(), Color.WHITE, 18.5f)
+        val deDb = dbBoxBadge(40, 32)
+        val hubSmall = circleGlyphBadge(tf, 0xe534, 40, SLATE_TRANSIT, 22f)
+
+        val atU = letterCircleBadge("U", 36, 0xFF0072B8.toInt(), Color.WHITE, 20.5f)
+        val atS = letterCircleBadge("S", 36, 0xFF0066B3.toInt(), Color.WHITE, 20.5f)
+        val atSSmall = letterCircleBadge("S", 32, 0xFF0066B3.toInt(), Color.WHITE, 18.5f)
+
+        val gbTube = londonRoundelBadge(42, 36)
+        val gbRail = britishRailBadge(40, 34)
+
+        val frM = ringedLetterBadge("M", 36, 36, 0xFF003CA6.toInt(), 19f)
+        val frRer = ringedLetterBadge("RER", 46, 36, 0xFF003CA6.toInt(), 13.5f)
+
+        val dkS = letterCircleBadge("S", 36, 0xFFD9252A.toInt(), Color.WHITE, 20.5f)
+        val dkM = letterCircleBadge("M", 36, 0xFF003A70.toInt(), Color.WHITE, 19.5f)
+        val nordicT = letterCircleBadge("T", 36, 0xFF005B9A.toInt(), Color.WHITE, 20.5f)
+        val euM = letterSquareBadge("M", 36, 0xFFD9252A.toInt(), Color.WHITE, 20f)
+
+        return linkedMapOf(
+            b.ICON_HUB to hubCircle,
+            b.ICON_TRAIN to trainCircle,
+            b.ICON_METRO to metroSquare,
+            b.ICON_TRAM to tramCircle,
+            b.ICON_TRAIN_TRAM to composeRow(listOf(trainSmall, tramSmall), gap = 2),
+            b.ICON_DE_S to deS,
+            b.ICON_DE_U to deU,
+            b.ICON_DE_SU to composeRow(listOf(deSSmall, deUSmall), gap = 2),
+            b.ICON_DE_S_TRAM to composeRow(listOf(deSSmall, tramSmall), gap = 2),
+            b.ICON_DE_TRAIN_S to composeRow(listOf(trainSmall, deSSmall), gap = 2),
+            b.ICON_DE_TRAIN_U to composeRow(listOf(trainSmall, deUSmall), gap = 2),
+            b.ICON_DE_TRAIN_SU to composeRow(listOf(trainSmall, deSSmall, deUSmall), gap = 2),
+            b.ICON_DE_TRAIN_S_TRAM to composeRow(listOf(trainSmall, deSSmall, tramSmall), gap = 2),
+            b.ICON_DE_DB to composeRow(listOf(hubSmall, deDb), gap = 2),
+            b.ICON_DE_S_DB to composeRow(listOf(hubSmall, deSSmall, deDb), gap = 2),
+            b.ICON_DE_U_DB to composeRow(listOf(hubSmall, deUSmall, deDb), gap = 2),
+            b.ICON_AT_U to atU,
+            b.ICON_AT_S to atS,
+            b.ICON_AT_US to composeRow(listOf(atU, atSSmall), gap = 2),
+            b.ICON_AT_HUB_S to composeRow(listOf(hubSmall, atSSmall), gap = 2),
+            b.ICON_GB_TUBE to gbTube,
+            b.ICON_GB_RAIL to gbRail,
+            b.ICON_GB_TUBE_RAIL to composeRow(listOf(gbTube, gbRail), gap = 2),
+            b.ICON_FR_M to frM,
+            b.ICON_FR_RER to frRer,
+            b.ICON_FR_M_RER to composeRow(listOf(frM, frRer), gap = 2),
+            b.ICON_DK_S to dkS,
+            b.ICON_DK_M to dkM,
+            b.ICON_NORDIC_T to nordicT,
+            b.ICON_EU_M to euM,
+        )
+    }
+
+    /** Packs 2-3 station sign bitmaps side-by-side into one centered horizontal hub badge. */
+    private fun composeRow(parts: List<Bitmap>, gap: Int): Bitmap {
+        val totalW = parts.sumOf { it.width } + gap * (parts.size - 1)
+        val totalH = parts.maxOf { it.height }
+        val out = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        var x = 0f
+        for (p in parts) {
+            c.drawBitmap(p, x, (totalH - p.height) / 2f, null)
+            x += p.width + gap
+        }
+        return out
+    }
+
+    private fun circleGlyphBadge(tf: Typeface, codepoint: Int, size: Int, fill: Int, glyphSize: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val cx = s / 2f
-        c.drawRoundRect(android.graphics.RectF(1.5f, 1.5f, s - 1.5f, s - 1.5f), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-        c.drawRoundRect(android.graphics.RectF(3.5f, 3.5f, s - 3.5f, s - 3.5f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A73E8") })
+        val cx = size / 2f
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill }
+        c.drawCircle(cx, cx, cx - 1f, rim)
+        c.drawCircle(cx, cx, cx - 3.2f, bg)
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = tf
             color = Color.WHITE
-            textSize = 26f
+            textSize = glyphSize
             textAlign = Paint.Align.CENTER
         }
-        val glyph = String(Character.toChars(codepoint))
         val fm = text.fontMetrics
-        c.drawText(glyph, cx, cx - (fm.ascent + fm.descent) / 2f, text)
+        c.drawText(String(Character.toChars(codepoint)), cx, cx - (fm.ascent + fm.descent) / 2f, text)
+        return bmp
+    }
+
+    private fun roundedGlyphBadge(tf: Typeface, codepoint: Int, size: Int, fill: Int, glyphSize: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = size / 2f
+        c.drawRoundRect(android.graphics.RectF(1f, 1f, size - 1f, size - 1f), 9.5f, 9.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawRoundRect(android.graphics.RectF(3.2f, 3.2f, size - 3.2f, size - 3.2f), 7.5f, 7.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill })
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = tf
+            color = Color.WHITE
+            textSize = glyphSize
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = text.fontMetrics
+        c.drawText(String(Character.toChars(codepoint)), cx, cx - (fm.ascent + fm.descent) / 2f, text)
+        return bmp
+    }
+
+    private fun letterCircleBadge(letter: String, size: Int, fill: Int, ink: Int, textSp: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = size / 2f
+        c.drawCircle(cx, cx, cx - 1f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawCircle(cx, cx, cx - 3f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill })
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            color = ink
+            textSize = textSp
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = text.fontMetrics
+        c.drawText(letter, cx, cx - (fm.ascent + fm.descent) / 2f, text)
+        return bmp
+    }
+
+    private fun letterSquareBadge(letter: String, size: Int, fill: Int, ink: Int, textSp: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = size / 2f
+        c.drawRoundRect(android.graphics.RectF(1f, 1f, size - 1f, size - 1f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawRoundRect(android.graphics.RectF(3f, 3f, size - 3f, size - 3f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill })
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            color = ink
+            textSize = textSp
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = text.fontMetrics
+        c.drawText(letter, cx, cx - (fm.ascent + fm.descent) / 2f, text)
+        return bmp
+    }
+
+    /** Crisp red-bordered white `DB` rail box matching German mainline stations on Google Maps. */
+    private fun dbBoxBadge(w: Int, h: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val red = 0xFFEC0016.toInt()
+        c.drawRoundRect(android.graphics.RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), 6.5f, 6.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawRoundRect(android.graphics.RectF(2f, 2f, w - 2f, h - 2f), 5.5f, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = red })
+        c.drawRoundRect(android.graphics.RectF(4.4f, 4.4f, w - 4.4f, h - 4.4f), 3.4f, 3.4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            color = red
+            textSize = 17f
+            textScaleX = 0.94f
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = text.fontMetrics
+        c.drawText("DB", w / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, text)
+        return bmp
+    }
+
+    /** White circle/pill with a colored ring and matching bold letter (Paris M / RER). */
+    private fun ringedLetterBadge(label: String, w: Int, h: Int, ringColor: Int, textSp: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val r = h / 2f
+        c.drawRoundRect(android.graphics.RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawRoundRect(android.graphics.RectF(2.5f, 2.5f, w - 2.5f, h - 2.5f), r - 2f, r - 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ringColor })
+        c.drawRoundRect(android.graphics.RectF(5.5f, 5.5f, w - 5.5f, h - 5.5f), r - 5f, r - 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            color = ringColor
+            textSize = textSp
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = text.fontMetrics
+        c.drawText(label, w / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, text)
+        return bmp
+    }
+
+    /** Iconic London Underground roundel: red ring + white disc + royal-blue horizontal bar. */
+    private fun londonRoundelBadge(w: Int, h: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = w / 2f
+        val cy = h / 2f
+        val outerR = h * 0.44f
+        val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        c.drawCircle(cx, cy, outerR + 2f, white)
+        c.drawRoundRect(android.graphics.RectF(0.5f, cy - 5.8f, w - 0.5f, cy + 5.8f), 2.5f, 2.5f, white)
+        c.drawCircle(cx, cy, outerR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFDC241F.toInt() })
+        c.drawCircle(cx, cy, outerR * 0.54f, white)
+        c.drawRoundRect(
+            android.graphics.RectF(2.2f, cy - 4.0f, w - 2.2f, cy + 4.0f),
+            1.6f, 1.6f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0019A8.toInt() },
+        )
+        return bmp
+    }
+
+    /** UK National Rail double-arrow mark on a crisp red rounded rectangle. */
+    private fun britishRailBadge(w: Int, h: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawRoundRect(android.graphics.RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), 7f, 7f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawRoundRect(android.graphics.RectF(2.5f, 2.5f, w - 2.5f, h - 2.5f), 5.2f, 5.2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE41F13.toInt() })
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 2.6f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val yTop = h * 0.37f
+        val yBot = h * 0.63f
+        val xL = w * 0.22f
+        val xR = w * 0.78f
+        c.drawLine(xL, yTop, xR, yTop, stroke)
+        c.drawLine(xL, yBot, xR, yBot, stroke)
+        val diag = android.graphics.Path().apply {
+            moveTo(w * 0.40f, h * 0.23f)
+            lineTo(w * 0.60f, yTop)
+            lineTo(w * 0.40f, yBot)
+            lineTo(w * 0.60f, h * 0.77f)
+        }
+        c.drawPath(diag, stroke)
         return bmp
     }
 

@@ -9034,40 +9034,89 @@ is on screen (`nonTransitRouteUp` in `MapSurface`): orange and red lines read as
 
 - The endpoint has no mode parameter and answers one polyline per pair of consecutive stops. The
   phone drops buses, coaches and boats, cuts a shape at every gap over `CHORD_SPLIT_M` (4 km; a
-  subway bridge is one hop of 2 to 2.5 km) and thins what it keeps to 4 m. An unreadable reply
-  is "no lines".
+  subway bridge is one hop of 2 to 2.5 km), clips each stretch to the cell padded by a quarter
+  (`TransitLineGeometry.clipToBox`), and thins what it keeps to `LINE_SIMPLIFY_M` (6 m; 12 m for
+  heavy/regional rail). Each stretch carries a visual `Tier` (`SUBWAY`, `SUBURBAN`, `TRAM`, `RAIL`):
+  trams and regional/long-distance rail keep one dominant color per stretch, and overlapping
+  regional/intercity rail polylines on the same ~60 m corridor are collapsed to one
+  (`TransitLineGeometry.deduplicateCorridors`). An unreadable reply is "no lines".
 - A run whose points average over `CHORD_MAX_M` (700 m) apart is dropped as a chord when it is a
   train's, or a metro's whose routes all report `pathSource` `NONE` (no path, a straight line
   from stop to stop). Any other metro run is kept at any spacing: straight track between two
   stations is two points, and a dropped stretch is a hole, because the plain highlight is hidden
   for the whole kind. Five New York cells: the spacing test would drop 46 of 380 metro runs,
   39 of 434 km, each 700 to 1,450 m long and 44 of them two points.
-- The request's `zoom` is 8 (long-distance and regional rail) under `TRANSIT_LINES_METRO_ZOOM`
-  (10.5), 12 from there. Nothing is asked under `TRANSIT_LINES_MIN_ZOOM` (8) or during a drive.
+- The request's `zoom` is 8 (long-distance, regional and suburban rail) under
+  `TRANSIT_LINES_METRO_ZOOM` (9.2) or when only trains are enabled, and 12 when metro/tram lines
+  are on from z9.2 up. Nothing is asked under `TRANSIT_LINES_MIN_ZOOM` (7.4) or during a drive.
   On a constrained link nothing is asked either, and the cells kept on the phone are drawn.
 - Lines come per grid cell: `TRANSIT_LINE_CELL_METRO_DEG` (0.05) at subway level,
   `TRANSIT_LINE_CELL_RAIL_DEG` (0.5) for rail only. A view padded by a quarter takes at most
   `TRANSIT_LINE_CELLS_PER_VIEW` (24, dial `transitLineCells`, 4 to 48), nearest first, three at
-  a time (`transitLineConcurrency`, 1 to 6), each drawn as it lands;
-  `TRANSIT_LINE_CELLS_KEPT` (96) stay in an LRU. A line returned by two cells draws once. Pixel
-  4a over Midtown Manhattan: a four-step zoom-out takes 19 cells in 4.5 s.
-- Every fetched cell is kept on the phone (`TransitLineCache`, `files/transit_lines/`, one JSON
-  file a cell, lines as encoded polylines at 6 decimals). A cell kept there is drawn before any
-  request, so a view seen before has its colors at once and with no connection. It is fetched
-  again when it is over `FRESH_MS` (7 days) old and stays on the map meanwhile. The folder holds
-  at most `MAX_CELLS` (300) files and `MAX_BYTES` (32 MB), oldest fetch first out. A subway
-  level cell of Manhattan is 130 to 160 KB and reads in under 10 ms; fetching it is 2 to 4 MB
-  of JSON. Pixel 4a, upper Manhattan: 6.5 s for a first look at four cells, 41 ms for six cells
-  after a restart in airplane mode. The memory copy is the one the file gives back, so a stretch
-  shared by a fetched cell and a kept one still draws once.
-- Lines sharing a stretch draw as side-by-side strands, one per color, at most 4.
-- Metro stretches carry their lines' letters (`MapLine.labels`: route `shortName` and color) from
-  z13 on `TRANSIT_LABELS_LAYER`, below the business icons: "6X" folded into "6", numbers before
+  a time (`transitLineConcurrency`, 1 to 6), coalescing publishes every 450 ms and keeping the
+  previous lines on screen while new cells load so nothing flashes empty;
+  `TRANSIT_LINE_CELLS_KEPT` (96) stay in an LRU. A line returned by two cells draws once.
+- Every fetched cell is kept on the phone (`TransitLineCache`, `files/transit_lines/`, cache
+  version 4, one JSON file a cell, lines as encoded polylines at 6 decimals with their visual
+  tier). A cell kept there is drawn before any request, so a view seen before has its colors at
+  once and with no connection. It is fetched again when it is over `FRESH_MS` (7 days) old and
+  stays on the map meanwhile. The folder holds at most `MAX_CELLS` (300) files and `MAX_BYTES`
+  (32 MB), oldest fetch first out.
+- Heavy/regional/intercity rail (`Tier.RAIL`: ICE, IC, RE, RB, FlixTrain) renders in one uniform
+  understated rail tone (`#7B8FA6`) instead of flipping between operator colors at every stop.
+  Trams whose feed omits colors fall back globally to transit red (`#D93025`); feeds whose raw GTFS
+  assigns per-line diagram colors despite unified official street-signage red (`Berlin` BVG
+  `#ca1214`, `Munich` MVG `#e30613`) follow their unified color (`TransitLineGeometry.cityTramColor`),
+  and multi-color tram systems keep their feed colors. While the colored metro/tram overlay is
+  active, the basemap's raw `*_transit_rail` tracks hide underneath so they do not double up under
+  the smooth overlay.
+- When "Highlight transit lines" is on, `vela-transit-stops` fetches rail and metro stations from
+  z10.4 (1 mi, with tight 0.15x padding and bus stops filtered out below z14.5 before grouping and
+  caching), builds its GeoJSON off the main thread, and reveals tiers progressively with smooth GPU
+  opacity fades like Google Maps: mainline rail hubs (long-distance/high-speed/night-rail priority
+  0, standalone regional rail priority 1) and suburban/S-Bahn or tram-train stations (priority
+  2/2.5) from z10.4, subway/U-Bahn from z12, tram stops from z13 (1000 ft), and bus stops from z15
+  (200 ft), with collision enabled (`iconAllowOverlap = false`) so major hubs always place cleanly
+  at city zooms and station names fade in from z12.5 (hubs), z13.8 (suburban/metro), z15.0 (trams),
+  and z17.0 (buses). `TransitStationBadges` resolves each stop's region from `RegionPolys` (or the
+  GTFS feed's ISO country prefix) and selects regional vector badges in `PoiIcons` (Germany `S`/`U`,
+  `[train][S][tram]` for tram-train/Stadtbahn hybrids, `[train][S]`/`[train][S][U]` for regional
+  interchanges, and `[train][S][DB]`/`[train][DB]` reserved for mainline long-distance/high-speed
+  hubs; Austria blue `U`/`S`; UK London Underground roundel and National Rail; France `M`/`RER`;
+  European red `M`; Danish `S`/`M`; Nordic `T`; and Google Maps' slate `#4A6276` hub/train/tram
+  circles globally); offline `vela-osm-stations` stations adopt the same regional icons for the
+  viewport's country.
+- Before handing GeoJSON to MapLibre on a background worker (`Dispatchers.Default`), disabled kinds
+  are filtered out, twin directional tracks (5-20 m apart along the same heading), shared tram
+  avenue segments, and overlapping regional corridors collapse to one centerline per corridor
+  (`TransitLineGeometry.deduplicateCorridors`), merging colors and labels from mutually overlapping
+  opposite-direction subway/suburban tracks onto the kept centerline and collapsing near-identical
+  shades on the same corridor (`TransitLineGeometry.dedupeSimilarColors`, redmean sRGB distance
+  under 95) so corridors never flip color or stack redundant near-duplicate stripes. Adjacent
+  stretches with the same `(kind, tier, canonical sorted colors)` stitch into continuous ribbons
+  with touching multi-color chains aligned in direction (`TransitLineGeometry.mergeAndOrient`) so
+  parallel strands never swap sides or cross at station seams. Each ribbon is smoothed via
+  Douglas-Peucker + endpoint-preserving Chaikin corner-cutting (`TransitLineGeometry.smoothCurve`)
+  into two cross-fading LODs calibrated to MapLibre's 512 px zoom scale (where MapLibre `z` is
+  roughly Google `z - 1`) with slender Google Maps-matched core widths (`1.2` to `2.5 dp`) and
+  zoom-scaled thin casings (`+0.6` to `+1.6 dp`): a generalized single-centerline overview source
+  (`25 m`, `slot = 0`, `vela-transit-lines-low-casing` and `vela-transit-lines-low`, `maxZoom(12)`)
+  below z11.0 (Google z12) and a parallel detail source (`10 m`, `vela-transit-lines-casing` and
+  `vela-transit-lines`, `maxZoom(14)`) above z10.4 whose parallel strands unfold from offset `0` at
+  z10.4 to `2.15 dp` at z10.8 (1 mi, leaving a clean gap between `1.3 dp` strands) and Google Maps'
+  `3.6 dp` (1000 ft) and `4.45 dp` (200 ft) street spacing (up to 4 strands on subway/suburban
+  trunks, 1 on trams and heavy rail). All metro, suburban, and tram lines fade in together across z9.2 to 10.0 (rail z7.5 to
+  8.8) so trams and S-Bahn remain fully visible at city overview zooms (2 mi / 1 mi) matching
+  Google Maps. The plain basemap fallback (`vela-transit`) uses matching slender widths and smooth
+  zoom fades.
+- Subway stretches carry their lines' letters (`MapLine.labels`: route `shortName` and color) on
+  `TRANSIT_LABELS_LAYER` as lightweight point midpoints (`TransitLineGeometry.pointAtFraction`,
+  fading in across z12.8 to 13.6) below the business icons: "6X" folded into "6", numbers before
   letters, at most six.
 - A stretch gets one pill per line color, filled with it and rimmed in the map's land color
   (`ensureTransitPill`), in both themes. Letters sit two spaces apart in black or white by
-  contrast (`transitInk`: WCAG ratio, white favored 1.6x). Several colors split the stretch
-  equally, a pill at the middle of each part (`lineSlice`).
+  contrast (`transitInk`: WCAG ratio, white favored 1.6x). Several colors space their midpoint pills
+  evenly along the stretch.
 - Settings (`TransitLayer`): lines metro / trains, stop icons bus / metro / train, all on by
   default. A stop's kinds come from its Transitous `modes`.
 

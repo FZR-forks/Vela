@@ -107,6 +107,11 @@ object Transitous {
     /** Which of the three kinds the map lets a rider pick a stop or a line belongs to. */
     enum class Kind { BUS, METRO, TRAIN }
 
+    /** Visual and zoom hierarchy for colored transit lines on the map: subway and suburban rail
+     *  (S-Bahn / RER) draw as primary colored trunks, trams draw sleeker and fade in closer, and
+     *  regional/long-distance rail deduplicates overlapping corridors to stay light and clean. */
+    enum class Tier { SUBWAY, TRAM, SUBURBAN, RAIL }
+
     /** The kind a service mode name is: metro covers subway, tram, light rail, funicular and
      *  cable car; train every kind of rail; everything on a road is a bus. Null for boats and air. */
     fun kindOf(mode: String): Kind? = when {
@@ -116,14 +121,24 @@ object Transitous {
         else -> null
     }
 
+    /** Visual tier for a rail/metro mode name; null for buses, boats and air. */
+    fun tierOf(mode: String): Tier? = when {
+        mode == "SUBWAY" || mode == "METRO" -> Tier.SUBWAY
+        mode == "TRAM" || mode == "FUNICULAR" || mode == "CABLE_CAR" || mode == "AERIAL_LIFT" -> Tier.TRAM
+        mode == "SUBURBAN" -> Tier.SUBURBAN
+        mode.contains("RAIL") || mode == "LONG_DISTANCE" || mode == "TRANSIT" -> Tier.RAIL
+        else -> null
+    }
+
     /** One stretch of track with the colors of the lines that run on it. */
     data class MapLine(
         val points: List<LatLng>,
         val colors: List<String>,
         val kind: Kind,
         /** The metro lines on this stretch as (short name, "#rrggbb"), sorted the way a station
-         *  sign lists them (numbers, then letters). Empty for trains. */
+         *  sign lists them (numbers, then letters). Empty for trains and trams. */
         val labels: List<Pair<String, String>> = emptyList(),
+        val tier: Tier = if (kind == Kind.METRO) Tier.SUBWAY else Tier.RAIL,
     )
 
     @Serializable private data class RoutesReply(val routes: List<RouteDto> = emptyList(), val polylines: List<PolyDto> = emptyList())
@@ -148,25 +163,68 @@ object Transitous {
             if (!resp.isSuccessful) return null
             val body = resp.body ?: return null
             // Read as a stream: a city's answer is tens of megabytes of text once unpacked.
-            linesOf(json.decodeFromStream(RoutesReply.serializer(), body.byteStream()))
+            val padLat = maxOf((north - south) * 0.25, 0.015)
+            val padLng = maxOf((east - west) * 0.25, 0.015)
+            linesOf(
+                json.decodeFromStream(RoutesReply.serializer(), body.byteStream()),
+                south - padLat, west - padLng, north + padLat, east + padLng,
+            )
         }
     }.getOrNull()
 
     /** Public for the parser test. */
     fun parseLines(text: String): List<MapLine> = runCatching { linesOf(json.decodeFromString(RoutesReply.serializer(), text)) }.getOrDefault(emptyList())
 
-    private fun linesOf(reply: RoutesReply): List<MapLine> {
+    private fun linesOf(
+        reply: RoutesReply,
+        clipS: Double? = null,
+        clipW: Double? = null,
+        clipN: Double? = null,
+        clipE: Double? = null,
+    ): List<MapLine> {
         val out = ArrayList<MapLine>()
         for (p in reply.polylines) {
             val routes = p.routeIndexes.mapNotNull { reply.routes.getOrNull(it) }
             val rail = routes.filter { kindOf(it.mode).let { k -> k == Kind.METRO || k == Kind.TRAIN } }
             if (rail.isEmpty()) continue
-            val kind = if (rail.any { kindOf(it.mode) == Kind.METRO }) Kind.METRO else Kind.TRAIN
-            val colors = rail.mapNotNull { r -> r.transitRoutes.firstOrNull()?.color?.trim()?.lowercase()?.takeIf { c -> c.length == 6 && c.all { it in '0'..'9' || it in 'a'..'f' } } }
-                .distinct().take(MAX_LINE_COLORS).map { "#$it" }
-            // Line letters for the metro stretches (#648: same-color lines like the M and F could
+            val tiers = rail.mapNotNull { tierOf(it.mode) }
+            val tier = when {
+                Tier.SUBWAY in tiers -> Tier.SUBWAY
+                Tier.SUBURBAN in tiers -> Tier.SUBURBAN
+                Tier.TRAM in tiers -> Tier.TRAM
+                else -> Tier.RAIL
+            }
+            val kind = if (tier == Tier.SUBWAY || tier == Tier.TRAM) Kind.METRO else Kind.TRAIN
+            val primaryRoutes = rail.filter { tierOf(it.mode) == tier }.ifEmpty { rail }
+            val rawColors = primaryRoutes.mapNotNull { r ->
+                r.transitRoutes.firstOrNull()?.color?.trim()?.lowercase()?.takeIf { c -> c.length == 6 && c.all { it in '0'..'9' || it in 'a'..'f' } }
+            }
+            val pts = runCatching { app.vela.core.data.google.PolylineCodec.decode(p.polyline.points, p.polyline.precision) }.getOrNull() ?: continue
+            if (pts.size < 2) continue
+            val samplePt = pts[pts.size / 2]
+            val colors = when (tier) {
+                // Trams follow the city's official tram network color where the city uses a unified
+                // tram scheme (e.g. Berlin BVG red, Vienna red, Munich red); otherwise keep one
+                // deterministic dominant color from the feed so shared streets never flip color.
+                Tier.TRAM -> {
+                    val cityColor = TransitLineGeometry.cityTramColor(samplePt.lat, samplePt.lng, feedHasColor = rawColors.isNotEmpty())
+                    if (cityColor != null) listOf(cityColor)
+                    else rawColors.groupingBy { it }.eachCount()
+                        .entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                        .firstOrNull()?.key?.let { listOf("#$it") } ?: emptyList()
+                }
+                // Heavy/regional/intercity rail (ICE, IC, RE, RB, FlixTrain) shares one clean
+                // understated rail color instead of flipping between operator colors at every stop.
+                Tier.RAIL -> emptyList()
+                Tier.SUBWAY, Tier.SUBURBAN -> {
+                    val distinct = rawColors.distinct()
+                    val picked = if (distinct.size > MAX_LINE_COLORS) distinct.sorted().take(MAX_LINE_COLORS) else distinct
+                    picked.map { "#$it" }
+                }
+            }
+            // Line letters for subway stretches (#648: same-color lines like the M and F could
             // not be told apart; shared colors are one strand, so only a name tells them apart).
-            val labels = rail.filter { kindOf(it.mode) == Kind.METRO }.mapNotNull { r ->
+            val labels = if (tier != Tier.SUBWAY) emptyList() else rail.filter { tierOf(it.mode) == Tier.SUBWAY }.mapNotNull { r ->
                 val t = r.transitRoutes.firstOrNull() ?: return@mapNotNull null
                 val name = t.shortName?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_LABEL_CHARS } ?: return@mapNotNull null
                 val c = t.color?.trim()?.lowercase()?.takeIf { c -> c.length == 6 && c.all { it in '0'..'9' || it in 'a'..'f' } }
@@ -176,25 +234,29 @@ object Transitous {
                 .let { all -> val names = all.map { it.first }.toSet(); all.filterNot { it.first.length > 1 && it.first.endsWith("X") && it.first.dropLast(1) in names } }
                 .sortedWith(compareBy<Pair<String, String>>({ it.first.toIntOrNull() == null }, { it.first.toIntOrNull() ?: 0 }, { it.first }))
                 .take(MAX_LABELS)
-            val pts = runCatching { app.vela.core.data.google.PolylineCodec.decode(p.polyline.points, p.polyline.precision) }.getOrNull() ?: continue
-            if (pts.size < 2) continue
             // A feed with no shapes gives a straight chord from stop to stop. Between two subway
             // stations that is close enough; between two cities it is a ruler line across the
             // map (a first look at Manhattan was a fan of them), so sparse long ones are left out.
             // A shape can also be dense through the city and one ruler jump out to the suburbs,
             // which the average hides (discussion #648: commuter rail drew straight lines out of
             // Manhattan). Cut it at every gap over CHORD_SPLIT_M and judge each run on its own.
-            // The spacing test is for trains, and for a metro stretch the service has no path
-            // for. The service answers one polyline per pair of stops, so straight metro track
-            // between two stations is two points, the same as a chord. Dropping it leaves a hole:
-            // the plain highlight is hidden for the whole kind while colored lines are in view.
             val spacingTest = kind == Kind.TRAIN || rail.all { it.pathSource == PATH_NONE }
+            val tol = if (tier == Tier.RAIL) RAIL_SIMPLIFY_M else LINE_SIMPLIFY_M
             var run = ArrayList<LatLng>()
             fun flush() {
                 if (run.size >= 2) {
                     var len = 0.0
                     for (i in 1 until run.size) len += distM(run[i - 1].lat, run[i - 1].lng, run[i].lat, run[i].lng)
-                    if (!spacingTest || len / (run.size - 1) <= CHORD_MAX_M) out += MapLine(simplify(run, LINE_SIMPLIFY_M), colors, kind, labels)
+                    if (!spacingTest || len / (run.size - 1) <= CHORD_MAX_M) {
+                        val clipped = if (clipS != null && clipW != null && clipN != null && clipE != null) {
+                            TransitLineGeometry.clipToBox(run, clipS, clipW, clipN, clipE)
+                        } else {
+                            listOf(run)
+                        }
+                        for (seg in clipped) {
+                            if (seg.size >= 2) out += MapLine(simplify(seg, tol), colors, kind, labels, tier)
+                        }
+                    }
                 }
                 run = ArrayList()
             }
@@ -204,14 +266,15 @@ object Transitous {
             }
             flush()
         }
-        return out
+        return TransitLineGeometry.deduplicateCorridors(out)
     }
 
     const val MAX_LINE_COLORS = 4
     /** Line letters shown per stretch, and the longest short name that counts as a letter. */
     const val MAX_LABELS = 6
     private const val MAX_LABEL_CHARS = 3
-    private const val LINE_SIMPLIFY_M = 4.0
+    private const val LINE_SIMPLIFY_M = 6.0
+    private const val RAIL_SIMPLIFY_M = 12.0
     /** Average spacing of a shape's points above which it is a chord, not a drawn track. Applied
      *  to trains, and to a metro stretch whose routes all report [PATH_NONE]. */
     private const val CHORD_MAX_M = 700.0
