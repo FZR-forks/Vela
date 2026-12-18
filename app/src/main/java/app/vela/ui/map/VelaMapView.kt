@@ -564,6 +564,11 @@ private fun markerFitKey(markers: List<MapMarker>): Int =
 // source is empty and must repopulate). Single map instance, so file scope is fine.
 private var lastAppliedMarkers: List<MapMarker>? = null
 private var lastAppliedAmbient: List<MapMarker>? = null
+private var lastScheduledAmbient: List<MapMarker>? = null
+private var ambientApplyJob: kotlinx.coroutines.Job? = null
+private val ambientApplyScope = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+)
 private var lastAppliedParking: LatLng? = null
 private var lastSavedIconTick = -1
 private var lastAppliedSavedPins: List<SavedPin>? = null // saved-place pins (issue #171), same gate pattern
@@ -1371,6 +1376,7 @@ fun VelaMapView(
         prefs.edit().putBoolean("map_init_inflight", true).apply()
         val opts = org.maplibre.android.maps.MapLibreMapOptions.createFromAttributes(context)
             .textureMode(prefs.getBoolean("texture_render", fragileGpuDefault()))
+            .asyncRendererCleanup(true)
         // Open where the app already thinks it is (last known fix or the simulated point), at
         // street zoom: from MapLibre's world default the first follow flew in through every zoom.
         // A start view (Settings > Map, "Where the map opens") comes with its own zoom.
@@ -1445,6 +1451,7 @@ fun VelaMapView(
                 // Capture the zoom CONTINUOUSLY (not only on end) so the override is set even
                 // if the end callback is missed; we keep FOLLOWING at it and never detach.
                 override fun onZoom() {
+                    lastCameraMoveMs[0] = android.os.SystemClock.uptimeMillis()
                     if (navModeHolder.value) {
                         val z = map.zoom
                         val cp = map.cameraPosition
@@ -1997,7 +2004,10 @@ fun VelaMapView(
         // loaded when the zoom reaches them.
         runCatching {
             val minZ = if (driveLive) 15.4f else CONTROLS_BROWSE_SHOW_ZOOM
-            (style.getLayer(CONTROLS_LAYER))?.minZoom = minZ
+            (style.getLayer(CONTROLS_LAYER) as? SymbolLayer)?.apply {
+                minZoom = minZ
+                if (ZoomFades.on()) setProperties(PropertyFactory.iconOpacity(ZoomFades.rise(minZ)))
+            }
             (style.getLayer(CONTROLS_CLAIM_LAYER))?.minZoom = minZ
         }
         // Bus-stop icons + their name labels are browse furniture, not a driving aid — hide the
@@ -5100,6 +5110,9 @@ fun VelaMapView(
                         // adds some, which clears the key. Saves listing every layer per frame.
                         if (ovlGateKey[0] == "none") return@runCatching
                         if (ovlGate.running) return@runCatching // a run is in flight
+                        // Never start blocking render-thread queries while the user is zooming/panning
+                        // or a camera animation is running.
+                        if (scaling[0] || twoDown[0] || flightDepth[0] > 0) return@runCatching
                         // Nothing of the map can be seen: it draws one frame a second (HeatCap), and
                         // every probe would wait for that frame. The tickers write again when it shows.
                         if (capApplied[0] == HeatCap.HIDDEN_MAX_FPS) return@runCatching
@@ -5110,10 +5123,24 @@ fun VelaMapView(
                         // the user's pan, and hiding is always safe at once; the drive's timer
                         // probes again once the camera is back on the car.
                         if (navNow && !navFollowingHolder.value) return@runCatching
-                        val c = map.cameraPosition.target
-                        val key = if (c == null) "?" else "${(c.latitude * 200).toInt()}/${(c.longitude * 200).toInt()}/${if (navNow) "nav" else zoomNow.toInt().toString()}"
-                        val now = android.os.SystemClock.elapsedRealtime()
                         val sinceMove = android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0]
+                        if (!navNow && (sinceMove < 600L || !ovlRenderSettled[0])) {
+                            if (!ovlRetryPending[0]) {
+                                ovlRetryPending[0] = true
+                                val delayMs = if (sinceMove < 600L) (600L - sinceMove) + 50L else 250L
+                                mv.postDelayed({
+                                    ovlRetryPending[0] = false
+                                    ovlGateRef[0]?.invoke()
+                                }, delayMs)
+                            }
+                            return@runCatching
+                        }
+                        val c = map.cameraPosition.target
+                        // OSM building coverage in a ~500m cell is the same at z16, z17, and z18
+                        // (same z14 basemap tiles), so omit zoom from the browse key to avoid
+                        // re-probing on every integer zoom crossing.
+                        val key = if (c == null) "?" else "${(c.latitude * 200).toInt()}/${(c.longitude * 200).toInt()}/${if (navNow) "nav" else "b"}"
+                        val now = android.os.SystemClock.elapsedRealtime()
                         val wait = ovlGate.decide(now, key, ovlGateKey[0], ovlDirty[0], navNow, sinceMove)
                         if (wait == OverlayGate.SKIP) return@runCatching
                         if (wait > 0) {
@@ -5159,6 +5186,13 @@ fun VelaMapView(
                         val hits = intArrayOf(0); val idx = intArrayOf(0)
                         val step = object : Runnable {
                             override fun run() {
+                                val curZoom = runCatching { map.cameraPosition.zoom }.getOrDefault(0.0)
+                                val moveAge = android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0]
+                                if (scaling[0] || twoDown[0] || flightDepth[0] > 0 || curZoom < 16.0 || (!navNow && moveAge < 550L)) {
+                                    ovlGate.ended(android.os.SystemClock.elapsedRealtime())
+                                    ovlGateKey[0] = ""
+                                    return
+                                }
                                 if (OverlayGate.renderBehind(android.os.SystemClock.uptimeMillis(), lastCameraMoveMs[0], lastMapFrameMs[0])) {
                                     // Fell behind since the run began: stop before waiting on it.
                                     ovlGate.busy(android.os.SystemClock.elapsedRealtime()); ovlGateKey[0] = ""
@@ -5187,7 +5221,10 @@ fun VelaMapView(
                                     android.util.Log.d("VelaOverlay", "probe waited $waited ms: run stopped")
                                     return
                                 }
-                                if (idx[0] < points.size) { mv.postOnAnimation(this); return }
+                                if (idx[0] < points.size) {
+                                    if (navNow) mv.postOnAnimation(this) else mv.postDelayed(this, 32L)
+                                    return
+                                }
                                 ovlGate.ended(t)
                                 val cover = hits[0].toFloat() / points.size
                                 val osmDense = cover >= app.vela.ui.AppTune.value("overlayCoverFrac", OSM_COVER_FRAC.toDouble()).toFloat()
@@ -6065,6 +6102,9 @@ fun VelaMapView(
                 parkingApplied = false
                 lastAppliedSavedPins = null
                 lastAppliedAmbient = null
+                lastScheduledAmbient = null
+                ambientApplyJob?.cancel()
+                ambientApplyJob = null
                 lastAppliedControls = null
                 lastAppliedFlock = null
                 lastCamFloorRouteEmpty = null
@@ -6092,6 +6132,7 @@ fun VelaMapView(
                 splitReset[0] = true
                 PoiIcons.satellite = satelliteOn
                 PoiIcons.addTo(context, style)
+                runCatching { style.transition = org.maplibre.android.style.layers.TransitionOptions(300, 0, true) }
                 // The Vela look takes the palette; another OpenFreeMap look keeps its own and
                 // takes only the look-independent passes.
                 when {
@@ -7072,77 +7113,72 @@ private fun ensureLayers(style: Style, painted: Boolean) {
         // 30 fps at the browse zoom; 18 -> 43 and 51. Hiding the layer entirely gave 51 and 60, so
         // this layer was the single biggest cost there. Sparse point sources keep 12.
         style.addSource(GeoJsonSource(AMBIENT_SRC, GeoJsonOptions().withMaxZoom(18)))
+        val ambientMinZ = (AmbientDials.minZoom().toFloat() - 0.4f).coerceAtLeast(10f)
+        val ambientFade = if (ZoomFades.on()) ZoomFades.rise(ambientMinZ, 1f, 0.5f) else Expression.literal(1f)
+        val ambientDotFade = if (ZoomFades.on()) ZoomFades.rise(ambientMinZ, 0.92f, 0.5f) else Expression.literal(0.92f)
         style.addLayerBelow(
-            SymbolLayer(AMBIENT_LAYER, AMBIENT_SRC).withProperties(
-                PropertyFactory.iconImage(Expression.get("icon")),
-                // Data-driven size by prominence: low-signal dots ~0.78, anchor stores (Safeway ~7,
-                // malls ~9) up to ~1.3 — bigger + more legible, Google-style, at zero per-frame CPU.
-                PropertyFactory.iconSize(
-                    Expression.interpolate(
-                        Expression.linear(), Expression.get("prominence"),
-                        Expression.stop(0.0, 0.78f), Expression.stop(8.0, 1.3f),
+            SymbolLayer(AMBIENT_LAYER, AMBIENT_SRC).apply {
+                setMinZoom(ambientMinZ)
+                setProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    // Data-driven size by prominence: low-signal dots ~0.78, anchor stores (Safeway ~7,
+                    // malls ~9) up to ~1.3 - bigger + more legible, Google-style, at zero per-frame CPU.
+                    PropertyFactory.iconSize(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.get("prominence"),
+                            Expression.stop(0.0, 0.78f), Expression.stop(8.0, 1.3f),
+                        ),
                     ),
-                ),
-                // DECLUTTER like Google: let the dots collide (hide when they'd overlap) instead of
-                // stacking. allowOverlap+ignorePlacement were TRUE, so every ambient POI drew on top
-                // of its neighbors — a pile at tight zooms. Collision + padding spaces them; more
-                // appear as you zoom in. (Sorted by rank so the prominent ones win the slot.)
-                // Collide below z17; from z17 (a strip of shops fills the screen) every Google pin
-                // draws. In Both mode the open layers sit above this one and claim placement
-                // first, so Google's extras for the shops the open layer thinned were losing the
-                // collision to the open icons and labels beside them and never appeared (device,
-                // 2026-09-15). Google's own map shows every pin at these zooms.
-                PropertyFactory.iconAllowOverlap(
-                    Expression.step(Expression.zoom(), Expression.literal(false), Expression.stop(17f, Expression.literal(true))),
-                ),
-                PropertyFactory.iconIgnorePlacement(false),
-                PropertyFactory.iconPadding(1.5f),
-                PropertyFactory.symbolSortKey(Expression.get("sort")),
-                // LABEL DENSITY copies Google (user 2026-07-14): at browse zooms Google names only
-                // the prominent places and lets the rest be bare icons/dots, with more named as you
-                // close in - and even at z17 a chunk stays icon-only (A/B'd against the gmaps app on
-                // the same downtown frame: ~7 named at z15, ~13 + bare dots at z17). Tiered by
-                // zoom x prominence; thresholds map through ambientProminence (ln(reviews+1) x rating
-                // factor): 6.0 ~ 400+ reviews, 5.0 ~ 120+, 3.0 ~ 20+. (7.0 was tried and named ZERO
-                // downtown - the anchors mostly sit 6-7.) This is ALSO a frame win in
-                // dense areas - every label is collision work with four candidate anchors, and an
-                // EMPTY textField skips label placement entirely (a textOpacity of 0 would still
-                // place and collide it, paying the cost invisibly).
-                PropertyFactory.textField(ambientLabelField(app.vela.ui.MapPoiPrefs.namesSooner.intValue)),
-                PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
-                PropertyFactory.textSize(
-                    Expression.interpolate(
-                        Expression.linear(), Expression.get("prominence"),
-                        Expression.stop(0.0, 11f), Expression.stop(8.0, 14f),
+                    PropertyFactory.iconOpacity(ambientFade),
+                    // DECLUTTER like Google: let the dots collide (hide when they'd overlap) instead of
+                    // stacking. allowOverlap+ignorePlacement were TRUE, so every ambient POI drew on top
+                    // of its neighbors - a pile at tight zooms. Collision + padding spaces them; more
+                    // appear as you zoom in. (Sorted by rank so the prominent ones win the slot.)
+                    // Collide below z17; from z17 (a strip of shops fills the screen) every Google pin
+                    // draws. In Both mode the open layers sit above this one and claim placement
+                    // first, so Google's extras for the shops the open layer thinned were losing the
+                    // collision to the open icons and labels beside them and never appeared (device,
+                    // 2026-09-15). Google's own map shows every pin at these zooms.
+                    PropertyFactory.iconAllowOverlap(
+                        Expression.step(Expression.zoom(), Expression.literal(false), Expression.stop(17f, Expression.literal(true))),
                     ),
-                ),
-                // Google-style label placement. PREFER just to the LEFT of the icon; when that would
-                // collide with a neighbor, FALL BACK to sitting UNDER the icon — text-variable-anchor
-                // picks the first anchor (right = text left of point, top = text below point) that fits,
-                // and hides the label (textOptional) only if neither does. The radial offset is the
-                // center→text-edge gap in ems; 1.4 sits the label right up against the dot (was 2.7 → 2.0 →
-                // 1.4 across "too far" reports) while still clearing it. justify=auto so the left form
-                // right-justifies and the under form centers. (Tune from a device glance if it crowds the dot.)
-                // Four anchor slots (left of the icon, right of it, below, above) instead of the
-                // old two — with only left/below to try, a crowded block DROPPED labels (or let
-                // one sit on a neighbor's dot) when both slots were taken; a third/fourth side
-                // usually still fits. Icons still collide by design; this only helps the labels
-                // of the icons that DO render find a clear side (user 2026-07-10).
-                PropertyFactory.textVariableAnchor(
-                    arrayOf(
-                        Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_LEFT,
-                        Property.TEXT_ANCHOR_TOP, Property.TEXT_ANCHOR_BOTTOM,
+                    PropertyFactory.iconIgnorePlacement(false),
+                    PropertyFactory.iconPadding(1.5f),
+                    PropertyFactory.symbolSortKey(Expression.get("sort")),
+                    // LABEL DENSITY copies Google (user 2026-07-14): at browse zooms Google names only
+                    // the prominent places and lets the rest be bare icons/dots, with more named as you
+                    // close in - and even at z17 a chunk stays icon-only (A/B'd against the gmaps app on
+                    // the same downtown frame: ~7 named at z15, ~13 + bare dots at z17). Tiered by
+                    // zoom x prominence; thresholds map through ambientProminence (ln(reviews+1) x rating
+                    // factor): 6.0 ~ 400+ reviews, 5.0 ~ 120+, 3.0 ~ 20+. (7.0 was tried and named ZERO
+                    // downtown - the anchors mostly sit 6-7.) This is ALSO a frame win in
+                    // dense areas - every label is collision work with candidate anchors, and an
+                    // EMPTY textField skips label placement entirely (a textOpacity of 0 would still
+                    // place and collide it, paying the cost invisibly).
+                    PropertyFactory.textField(ambientLabelField(app.vela.ui.MapPoiPrefs.namesSooner.intValue)),
+                    PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+                    PropertyFactory.textSize(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.get("prominence"),
+                            Expression.stop(0.0, 11f), Expression.stop(8.0, 14f),
+                        ),
                     ),
-                ),
-                PropertyFactory.textRadialOffset(1.4f),
-                PropertyFactory.textJustify(Property.TEXT_JUSTIFY_AUTO),
-                PropertyFactory.textMaxWidth(7f),
-                PropertyFactory.textOptional(true),
-                PropertyFactory.textAllowOverlap(false),
-                PropertyFactory.textColor("#3C4043"),
-                PropertyFactory.textHaloColor("#FFFFFF"),
-                PropertyFactory.textHaloWidth(0.9f),
-            ),
+                    PropertyFactory.textOpacity(ambientFade),
+                    // Two anchor slots (left of icon, below icon), matching vela-places: halves
+                    // symbol collision candidates during active zooming and panning.
+                    PropertyFactory.textVariableAnchor(
+                        arrayOf(Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_TOP),
+                    ),
+                    PropertyFactory.textRadialOffset(1.4f),
+                    PropertyFactory.textJustify(Property.TEXT_JUSTIFY_AUTO),
+                    PropertyFactory.textMaxWidth(7f),
+                    PropertyFactory.textOptional(true),
+                    PropertyFactory.textAllowOverlap(false),
+                    PropertyFactory.textColor("#3C4043"),
+                    PropertyFactory.textHaloColor("#FFFFFF"),
+                    PropertyFactory.textHaloWidth(0.9f),
+                )
+            },
             MARKERS_LAYER,
         )
         // The DOT TIER, Google-style: every ambient place also draws as a small category-
@@ -7158,18 +7194,22 @@ private fun ensureLayers(style: Style, painted: Boolean) {
         // line, which is under every label, each label's halo covers its dot instead (user
         // 2026-09-14, "small dots should never cover a large POI text or icon").
         style.place(
-            CircleLayer(AMBIENT_DOT_LAYER, AMBIENT_SRC).withProperties(
-                PropertyFactory.circleColor(Expression.toColor(Expression.get("dotColor"))),
-                PropertyFactory.circleRadius(
-                    Expression.interpolate(
-                        Expression.linear(), Expression.get("prominence"),
-                        Expression.stop(0.0, 2.6f), Expression.stop(8.0, 4.2f),
+            CircleLayer(AMBIENT_DOT_LAYER, AMBIENT_SRC).apply {
+                setMinZoom(ambientMinZ)
+                setProperties(
+                    PropertyFactory.circleColor(Expression.toColor(Expression.get("dotColor"))),
+                    PropertyFactory.circleRadius(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.get("prominence"),
+                            Expression.stop(0.0, 2.6f), Expression.stop(8.0, 4.2f),
+                        ),
                     ),
-                ),
-                PropertyFactory.circleStrokeWidth(1.2f),
-                PropertyFactory.circleStrokeColor("#FFFFFF"),
-                PropertyFactory.circleOpacity(0.92f),
-            ),
+                    PropertyFactory.circleStrokeWidth(1.2f),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleOpacity(ambientDotFade),
+                    PropertyFactory.circleStrokeOpacity(ambientDotFade),
+                )
+            },
             MapLayerOrder.ambientDots(StyleStack(style)),
         )
     }
@@ -7213,9 +7253,10 @@ private fun ensureLayers(style: Style, painted: Boolean) {
                 // Zoom-scaled so they read at nav zoom (~16-17.5) and grow as you zoom in — the flat 0.55
                 // was too small to spot, especially tilted in nav (user 2026-07-06 wanted them bigger).
                 PropertyFactory.iconSize(controlsSize),
+                PropertyFactory.iconOpacity(if (ZoomFades.on()) ZoomFades.rise(16f) else Expression.literal(1f)),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
-PropertyFactory.iconPadding(2f),
+                PropertyFactory.iconPadding(2f),
                 PropertyFactory.iconOffset(
                     Expression.switchCase(
                         Expression.has(CONTROL_NUDGE_PROP), Expression.literal(arrayOf(-12f, 12f)),
@@ -7282,6 +7323,7 @@ PropertyFactory.iconPadding(2f),
                 setProperties(
                     PropertyFactory.iconImage(FLOCK_IMG),
                     PropertyFactory.iconSize(flockSize),
+                    PropertyFactory.iconOpacity(if (ZoomFades.on()) ZoomFades.rise(11f) else Expression.literal(1f)),
                     PropertyFactory.iconOffset(
                         Expression.switchCase(
                             Expression.has(FLOCK_NUDGE_PROP), Expression.literal(arrayOf(11f, -11f)),
@@ -7311,6 +7353,7 @@ PropertyFactory.iconPadding(2f),
                 setProperties(
                     PropertyFactory.iconImage(FLOCK_IMG),
                     PropertyFactory.iconSize(flockSize),
+                    PropertyFactory.iconOpacity(if (ZoomFades.on()) ZoomFades.rise(FLOCK_DETAIL_ZOOM) else Expression.literal(1f)),
                     PropertyFactory.iconOffset(
                         Expression.switchCase(
                             Expression.has(FLOCK_NUDGE_PROP), Expression.literal(arrayOf(11f, -11f)),
@@ -7336,6 +7379,7 @@ PropertyFactory.iconPadding(2f),
                 setProperties(
                     PropertyFactory.iconImage(FLOCK_DIR_IMG),
                     PropertyFactory.iconSize(flockSize),
+                    PropertyFactory.iconOpacity(if (ZoomFades.on()) ZoomFades.rise(FLOCK_DETAIL_ZOOM) else Expression.literal(1f)),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true),
                     PropertyFactory.iconRotate(Expression.get(FLOCK_DIR_PROP)),
@@ -7365,6 +7409,7 @@ PropertyFactory.iconPadding(2f),
             setProperties(
                 PropertyFactory.iconImage(SPEEDCAM_IMG),
                 PropertyFactory.iconSize(camSize),
+                PropertyFactory.iconOpacity(if (ZoomFades.on()) ZoomFades.rise(11f) else Expression.literal(1f)),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(false),
                 PropertyFactory.iconPadding(2f),
@@ -7431,8 +7476,10 @@ PropertyFactory.iconPadding(2f),
     if (style.getLayer(OSM_STATIONS_LAYER) == null) basemapSrc(style)?.let { src ->
         val metro = Expression.literal(PoiIcons.STOP_METRO_IMG)
         val tram = Expression.literal(PoiIcons.STOP_TRAM_IMG)
+        val osmStationsMinZ = if (app.vela.ui.TransitLayer.on.value) 11.5f else 13f
+        val osmStationsFade = if (ZoomFades.on()) ZoomFades.rise(osmStationsMinZ) else Expression.literal(1f)
         val stations = SymbolLayer(OSM_STATIONS_LAYER, src).withSourceLayer("poi").apply {
-            setMinZoom(if (app.vela.ui.TransitLayer.on.value) 11.5f else 13f)
+            setMinZoom(osmStationsMinZ)
             setFilter(osmStationsFilter(covered = false))
             setProperties(
                 PropertyFactory.iconImage(
@@ -7443,13 +7490,14 @@ PropertyFactory.iconPadding(2f),
                     ),
                 ),
                 PropertyFactory.iconSize(osmStationSize(1f)),
-                // The busier station first: two points for one station (the Underground and the
-                // main line) collide, and the first placed is the one kept.
-                PropertyFactory.symbolSortKey(Expression.coalesce(Expression.toNumber(Expression.get("rank")), Expression.literal(99))),
+                PropertyFactory.iconOpacity(osmStationsFade),
+                // The busier station first: quantized rank buckets keep symbol draw-call batching intact.
+                PropertyFactory.symbolSortKey(Expression.coalesce(SymbolSort.byRank(), Expression.literal(99))),
                 PropertyFactory.iconPadding(2f),
                 PropertyFactory.textField(osmStationTextField()),
                 PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
                 PropertyFactory.textSize(11f),
+                PropertyFactory.textOpacity(osmStationsFade),
                 PropertyFactory.textMaxWidth(8f),
                 PropertyFactory.textOptional(true),
                 PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
@@ -7535,6 +7583,9 @@ private fun ensureHillshade(style: Style) {
     if (style.getSource(DEM_SRC) == null) {
         val tiles = TileSet("2.2.0", TERRARIUM_TILES)
         tiles.encoding = "terrarium" // else MapLibre decodes the elevation as mapbox-RGB → garbage
+        // Terrain relief is broad overview context; capping at z13 lets MapLibre overzoom the
+        // cached DEM tiles cleanly instead of downloading and decoding new 256px PNGs at z14-15.
+        tiles.maxZoom = 13f
         style.addSource(RasterDemSource(DEM_SRC, tiles, 256))
     }
     if (style.getLayer(HILLSHADE_LAYER) == null) {
@@ -11806,6 +11857,25 @@ private fun applyGpxTrack(style: Style, context: android.content.Context, track:
     )
 }
 
+private fun buildAmbientFeatureCollection(ambientPois: List<MapMarker>): FeatureCollection {
+    val sortStep = SymbolSort.step()
+    return FeatureCollection.fromFeatures(
+        // Most prominent first: places that share a sort key place in this order.
+        ambientPois.withIndex().sortedByDescending { it.value.prominence }.map { (i, m) ->
+            Feature.fromGeometry(Point.fromLngLat(m.location.lng, m.location.lat)).apply {
+                val group = PoiIcons.groupFor(m.name, m.category, m.placeType)
+                addStringProperty("name", m.name)
+                addStringProperty("icon", "vela-poi-$group")
+                m.houseNumber?.let { addStringProperty("hn", it) } // the fuel-lot rule's tie-break
+                addStringProperty("dotColor", PoiIcons.colorFor(group)) // mini-dot tier tint
+                addNumberProperty(AMBIENT_INDEX_PROP, i)
+                addNumberProperty("sort", SymbolSort.key(m.prominence, sortStep))
+                addNumberProperty("prominence", m.prominence)
+            }
+        },
+    )
+}
+
 private fun applyData(
     map: org.maplibre.android.maps.MapLibreMap,
     style: Style,
@@ -12081,71 +12151,45 @@ private fun applyData(
         lastAppliedMarkers = markers
     }
 
-    // Ambient Google POIs → category-dot features (icon = vela-poi-<group>, label = name, prominence).
-    // Deferred while a camera flight is in the air (AUDIT FIX 6, see flightDepth) - the gate
-    // stays stale so the first recomposition after landing uploads the full set.
-    if (ambientPois != lastAppliedAmbient && flightDepth[0] == 0) {
-        fun uploadAmbient() {
-            // Every Google place goes up as-is: in Both mode Google's copy wins a twin, so there is
-            // nothing to drop here. Hiding the OPEN twins is a separate, debounced pass
-            // (hideOpenTwins below) - running the map queries inline made every streamed partial
-            // result pay for them on the main thread (up to 119 ms, a dozen times per settle in
-            // downtown Davis, 2026-09-16). The index property stays the list index, so a tap
-            // still opens the right place.
-            val sortStep = SymbolSort.step()
-            val ambientFc = FeatureCollection.fromFeatures(
-                // Most prominent first: places that share a sort key place in this order.
-                ambientPois.withIndex().sortedByDescending { it.value.prominence }.map { (i, m) ->
-                    Feature.fromGeometry(Point.fromLngLat(m.location.lng, m.location.lat)).apply {
-                        val group = PoiIcons.groupFor(m.name, m.category, m.placeType)
-                        addStringProperty("name", m.name)
-                        addStringProperty("icon", "vela-poi-$group")
-                        m.houseNumber?.let { addStringProperty("hn", it) } // the fuel-lot rule's tie-break
-                        addStringProperty("dotColor", PoiIcons.colorFor(group)) // mini-dot tier tint
-                        addNumberProperty(AMBIENT_INDEX_PROP, i)
-                        // Collision priority must be STABLE across the streamed partial paints: it used
-                        // to be the list index, and the pool RE-RANKS as search terms land, so the same
-                        // place's priority changed on every upload and the whole layer's placement
-                        // reshuffled - icons visibly consolidated and popped into each other on a cold
-                        // load (user 2026-07-14). Prominence is a property of the PLACE (identical in
-                        // every upload), so priorities hold still while the set grows. Lower sort key
-                        // places first.
-                        addNumberProperty("sort", SymbolSort.key(m.prominence, sortStep))
-                        // Prominence drives data-driven icon/text size on the layer (anchors read bigger).
-                        addNumberProperty("prominence", m.prominence)
-                    }
-                },
-            )
-            style.getSourceAs<GeoJsonSource>(AMBIENT_SRC)?.setGeoJson(ambientFc)
-        }
-        uploadAmbient()
-        lastAppliedAmbient = ambientPois
-        // Both mode, second pass: Google's answer can land while the open places tiles for the
-        // new zoom are still loading (a search fly-in, a fast zoom), and then both the drawn and
-        // the loaded queries above come back empty, nothing is dropped, and every open pin gets
-        // a Google twin (the strip mall test, 2026-09-15). Re-run the same dedupe once the tiles
-        // have had two seconds, on the same list; a newer list cancels it. setGeoJson on an
-        // identical collection is cheap next to the fan-out that produced it.
-        ambientRedo[0]?.let { ambientRedoHandler.removeCallbacks(it) }
-        ambientRedo2[0]?.let { ambientRedoHandler.removeCallbacks(it) }
-        if (style.sources.any { it.id.startsWith("vela-places-src-") }) {
-            val pois = ambientPois
-            fun pass() { if (lastAppliedAmbient === pois && style.isFullyLoaded && flightDepth[0] == 0) hideOpenTwins(map, style, pois, ambientClosedNow) { id -> openPlaceClosedCb(id) } }
-            // Still moving: try again once the map has settled (a newer list cancels this).
-            fun stillOrLater(slot: Array<Runnable?>, self: Runnable): Boolean {
-                val sinceMove = android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0]
-                if (sinceMove >= TWIN_PASS_STILL_MS) return true
-                slot[0] = self
-                ambientRedoHandler.postDelayed(self, TWIN_PASS_STILL_MS - sinceMove)
-                return false
+    // Build the ambient Google POI GeoJSON off the main thread and defer setGeoJson while a pinch,
+    // pan, or camera flight is active so POI updates never stall a 120 Hz zoom gesture.
+    if (ambientPois != lastAppliedAmbient && ambientPois != lastScheduledAmbient) {
+        lastScheduledAmbient = ambientPois
+        ambientApplyJob?.cancel()
+        val pois = ambientPois
+        ambientApplyJob = ambientApplyScope.launch {
+            val ambientFc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                buildAmbientFeatureCollection(pois)
             }
-            lateinit var early: Runnable
-            lateinit var late: Runnable
-            early = Runnable { ambientRedo[0] = null; if (stillOrLater(ambientRedo, early)) pass() }
-            late = Runnable { ambientRedo2[0] = null; if (stillOrLater(ambientRedo2, late)) pass() }
-            ambientRedo[0] = early; ambientRedo2[0] = late
-            ambientRedoHandler.postDelayed(early, 400)  // after the streamed partials settle
-            ambientRedoHandler.postDelayed(late, 2000)  // open icons that rendered late
+            if (pois.isNotEmpty()) {
+                var waited = 0
+                while (waited < 1200 && (flightDepth[0] > 0 || android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0] < 250L)) {
+                    kotlinx.coroutines.delay(80)
+                    waited += 80
+                }
+            }
+            if (!style.isFullyLoaded || map.style !== style || lastScheduledAmbient !== pois) return@launch
+            runCatching { style.getSourceAs<GeoJsonSource>(AMBIENT_SRC)?.setGeoJson(ambientFc) }
+            lastAppliedAmbient = pois
+            ambientRedo[0]?.let { ambientRedoHandler.removeCallbacks(it) }
+            ambientRedo2[0]?.let { ambientRedoHandler.removeCallbacks(it) }
+            if (style.sources.any { it.id.startsWith("vela-places-src-") }) {
+                fun pass() { if (lastAppliedAmbient === pois && style.isFullyLoaded && flightDepth[0] == 0) hideOpenTwins(map, style, pois, ambientClosedNow) { id -> openPlaceClosedCb(id) } }
+                fun stillOrLater(slot: Array<Runnable?>, self: Runnable): Boolean {
+                    val sinceMove = android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0]
+                    if (sinceMove >= TWIN_PASS_STILL_MS) return true
+                    slot[0] = self
+                    ambientRedoHandler.postDelayed(self, TWIN_PASS_STILL_MS - sinceMove)
+                    return false
+                }
+                lateinit var early: Runnable
+                lateinit var late: Runnable
+                early = Runnable { ambientRedo[0] = null; if (stillOrLater(ambientRedo, early)) pass() }
+                late = Runnable { ambientRedo2[0] = null; if (stillOrLater(ambientRedo2, late)) pass() }
+                ambientRedo[0] = early; ambientRedo2[0] = late
+                ambientRedoHandler.postDelayed(early, 400)
+                ambientRedoHandler.postDelayed(late, 2000)
+            }
         }
     }
 
@@ -12255,8 +12299,15 @@ private fun applyData(
     val camFloorEmpty = route.isEmpty()
     if (camFloorEmpty != lastCamFloorRouteEmpty) {
         val floor = if (camFloorEmpty) 13f else 11f
-        style.getLayer(FLOCK_CLUSTER_LAYER)?.setMinZoom(floor)
-        style.getLayer(SPEEDCAM_LAYER)?.setMinZoom(floor)
+        val fade = if (ZoomFades.on()) ZoomFades.rise(floor) else Expression.literal(1f)
+        (style.getLayer(FLOCK_CLUSTER_LAYER) as? SymbolLayer)?.apply {
+            setMinZoom(floor)
+            setProperties(PropertyFactory.iconOpacity(fade))
+        }
+        (style.getLayer(SPEEDCAM_LAYER) as? SymbolLayer)?.apply {
+            setMinZoom(floor)
+            setProperties(PropertyFactory.iconOpacity(fade))
+        }
         lastCamFloorRouteEmpty = camFloorEmpty
     }
 
@@ -12364,10 +12415,16 @@ private fun applyData(
     )
     if (stationsKey != lastOsmStationsKey) {
         runCatching {
+            val osmStationsMinZ = if (transitOverlayOn) 11.5f else 13f
+            val osmStationsFade = if (ZoomFades.on()) ZoomFades.rise(osmStationsMinZ) else Expression.literal(1f)
             (style.getLayer(OSM_STATIONS_LAYER) as? SymbolLayer)?.apply {
-                setMinZoom(if (transitOverlayOn) 11.5f else 13f)
+                setMinZoom(osmStationsMinZ)
                 setFilter(osmStationsFilter(stationsKey[0] as Boolean))
-                setProperties(PropertyFactory.iconImage(osmStationIconExpr(osmRegion)))
+                setProperties(
+                    PropertyFactory.iconImage(osmStationIconExpr(osmRegion)),
+                    PropertyFactory.iconOpacity(osmStationsFade),
+                    PropertyFactory.textOpacity(osmStationsFade),
+                )
             }
             (style.getLayer(TRANSIT_STOPS_LAYER) as? SymbolLayer)?.apply {
                 setMinZoom(if (transitOverlayOn) 10.4f else 15f)
@@ -12390,7 +12447,9 @@ private fun applyData(
         // ticker owns the source it feeds the SAME eased values through here, so an unchanged
         // pair is genuinely a no-op; a nav→browse transition always differs and repaints.
         val meBrg = bearing ?: 0f
-        if (me != lastAppliedMe || meBrg != lastAppliedMeBearing) {
+        val prevBrg = lastAppliedMeBearing
+        val brgChanged = prevBrg == null || kotlin.math.abs(((meBrg - prevBrg + 540f) % 360f) - 180f) >= if (navMode) 0.1f else 1.5f
+        if (me != lastAppliedMe || brgChanged) {
             val meFc = if (me != null) {
                 FeatureCollection.fromFeature(
                     Feature.fromGeometry(Point.fromLngLat(me.lng, me.lat)).apply {

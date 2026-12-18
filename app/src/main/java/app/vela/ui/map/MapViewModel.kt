@@ -10086,24 +10086,22 @@ class MapViewModel @Inject constructor(
         if (s.navigating || s.replaying || s.results.isNotEmpty() || s.selected != null ||
             s.streetView != null || s.streetViewLoading
         ) return
-        // Zoomed out past neighborhood level → drop the dots (and let the OSM POIs come back).
-        // `ambientMinZoom` (dial, default 14).
+        // Zoomed out past neighborhood level: keep the cached ambient dots and coverage flag in
+        // place so MapLibre fades and hides the ambient layers purely on the GPU (no GeoJSON clear,
+        // no basemap poi_r1/r7/r20 visibility flip that would invalidate the basemap tile cache).
         if (zoom < AmbientDials.minZoom()) {
             ambientJob?.cancel()
-            lastAmbientCenter = null
-            app.vela.ui.map.AmbientStability.reset()
-            if (s.ambientPois.isNotEmpty() || s.ambientCoversView) {
-                _state.update { it.copy(ambientPois = emptyList(), ambientCoversView = false) }
-            }
             return
         }
         // Coverage check EVERY settle (cheap): the OSM basemap POIs hide only while the view is
         // truly inside the fetched ambient area — outside it they stay, so the map is never
-        // iconless past the fetch's ~3.5-9 km span. Fresh fetches below re-tighten this.
+        // iconless past the fetch's ~3.5-9 km span. Below z15 (where poi_r1/r7/r20 do not render),
+        // avoid flapping ambientCoversView from true to false on wide zoom-out radius alone so
+        // zooming out across z14-15 never invalidates basemap tiles.
         run {
-            val covers = s.ambientPois.isNotEmpty() &&
-                (lastAmbientCenter?.let { it.distanceTo(center) < lastAmbientSpan * 0.35 } == true) &&
-                viewRadiusMeters <= lastAmbientSpan * 0.55
+            val nearCenter = lastAmbientCenter?.let { it.distanceTo(center) < lastAmbientSpan * 0.35 } == true
+            val covers = s.ambientPois.isNotEmpty() && nearCenter &&
+                (viewRadiusMeters <= lastAmbientSpan * 0.55 || (s.ambientCoversView && zoom < 15.0))
             if (covers != s.ambientCoversView) _state.update { it.copy(ambientCoversView = covers) }
         }
         // Re-query only on a real pan or a real zoom change (not every settle). Dials
@@ -11159,9 +11157,10 @@ class MapViewModel @Inject constructor(
         // fetch leaves the key unset and this path keeps running as the fallback.
         if (_state.value.navigating && nav.corridorControlsActive) return
         if (zoom < CONTROLS_MIN_ZOOM) {
-            controlsBox = null
+            // Keep cached controls loaded while zoomed out past the layer's minZoom (MapLibre
+            // already fades and hides them on the GPU) so zooming out and back in never clears
+            // and re-tessellates CONTROLS_SRC.
             controlsJob?.cancel()
-            if (_state.value.trafficControls.isNotEmpty()) _state.update { it.copy(trafficControls = emptyList()) }
             return
         }
         val cLat = (south + north) / 2; val cLng = (west + east) / 2
@@ -11265,10 +11264,14 @@ class MapViewModel @Inject constructor(
      *  minus the bundled dataset: opt-in, sparse-landmark zoom floor, padded area cache, 350 ms
      *  settle, failure never cached so the next viewport retries. */
     private fun refreshSpeedCams(south: Double, west: Double, north: Double, east: Double, zoom: Double) {
-        if (!app.vela.ui.SpeedCams.on.value || zoom < FLOCK_MIN_ZOOM) {
+        if (!app.vela.ui.SpeedCams.on.value) {
             speedCamBox = null
             speedCamJob?.cancel()
             if (_state.value.speedCameras.isNotEmpty()) _state.update { it.copy(speedCameras = emptyList()) }
+            return
+        }
+        if (zoom < FLOCK_MIN_ZOOM) {
+            speedCamJob?.cancel()
             return
         }
         val cLat = (south + north) / 2; val cLng = (west + east) / 2
@@ -11698,11 +11701,15 @@ class MapViewModel @Inject constructor(
         // ALPR cameras are SPARSE landmarks people want from a neighborhood view (the way
         // maps.deflock.org shows them), not dense street furniture like stop signs - fetch from a wider
         // zoom than the traffic controls. The tag is rare, so the wider Overpass box stays light.
-        if (!app.vela.ui.Flock.on.value || zoom < FLOCK_MIN_ZOOM) {
+        if (!app.vela.ui.Flock.on.value) {
             flockBox = null
             flockJob?.cancel()
             if (flockOnRoute == null) flockOnRouteJobKey = 0 // a cancelled route pass has to be asked for again
             if (_state.value.flockCameras.isNotEmpty()) _state.update { it.copy(flockCameras = emptyList()) }
+            return
+        }
+        if (zoom < FLOCK_MIN_ZOOM) {
+            flockJob?.cancel()
             return
         }
         val cLat = (south + north) / 2; val cLng = (west + east) / 2

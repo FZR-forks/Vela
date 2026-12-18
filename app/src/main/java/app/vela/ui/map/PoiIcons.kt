@@ -831,11 +831,10 @@ object PoiIcons {
                     // search) — the old fixed -2.6 offset here was the "state where labels are too far
                     // from the icon until they re-render" (the re-render = ambient taking over).
                     PropertyFactory.textVariableAnchor(
-                        // Four slots like the ambient layer: left/right/below/above the icon, so a
-                        // crowded block keeps its labels instead of dropping them (see VelaMapView).
+                        // Two slots (matching vela-places): halves symbol collision work per POI
+                        // during active zooms while keeping left/right fallback on crowded blocks.
                         arrayOf(
                             Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_LEFT,
-                            Property.TEXT_ANCHOR_TOP, Property.TEXT_ANCHOR_BOTTOM,
                         ),
                     ),
                     PropertyFactory.textRadialOffset(1.4f),
@@ -868,11 +867,10 @@ object PoiIcons {
                     PropertyFactory.symbolSortKey(SymbolSort.byRank()),
                     // Same tight variable-anchor placement as the poi_r* layers above / the ambient layer.
                     PropertyFactory.textVariableAnchor(
-                        // Four slots like the ambient layer: left/right/below/above the icon, so a
-                        // crowded block keeps its labels instead of dropping them (see VelaMapView).
+                        // Two slots (matching vela-places): halves symbol collision work per POI
+                        // during active zooms while keeping left/right fallback on crowded blocks.
                         arrayOf(
                             Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_LEFT,
-                            Property.TEXT_ANCHOR_TOP, Property.TEXT_ANCHOR_BOTTOM,
                         ),
                     ),
                     PropertyFactory.textRadialOffset(1.4f),
