@@ -4917,11 +4917,17 @@ class MapViewModel @Inject constructor(
         }
     }
 
-    /** The Photos tab's Menu chip: walk the gallery for its categories, on tap only. */
+    private var photosJob: Job? = null
+    private var photosFullFid: String? = null
+
+    /** The Menu tab and Photos tab's Menu chip: walk the gallery for its categories and menu link.
+     *  Cancels any in-flight uncategorized RPC batch so tapping Menu right after opening a place
+     *  never drops the request. */
     fun loadPhotoCategories() {
         val p = _state.value.selected ?: return
-        if (_state.value.photosLoading) return
-        _state.update { it.copy(morePhotosFor = null, photoWalkedFor = p.featureId) }
+        val fid = p.featureId ?: return
+        if (photosFullFid == fid && photosJob?.isActive == true) return
+        _state.update { it.copy(morePhotosFor = null, photoWalkedFor = fid) }
         fetchPhotos(p, full = true, force = true)
     }
 
@@ -4946,14 +4952,16 @@ class MapViewModel @Inject constructor(
             return
         }
         _state.update { if (it.photosAwaitingTapFor == fid) it.copy(photosAwaitingTapFor = null) else it }
-        // Only flash the loading shimmer for places LIKELY to have photos — a rated/reviewed
+        // Only flash the loading shimmer for places LIKELY to have photos - a rated/reviewed
         // business or one with a preview already. A residential address (no rating, reviews, or
         // preview) shouldn't show a photo placeholder for a gallery it'll never have. We still
         // run the scrape silently in case it surprises us; we just don't promise photos.
-        val photoWorthy = p.rating != null || p.reviewCount != null || p.photoUrls.isNotEmpty()
+        val photoWorthy = full || p.rating != null || p.reviewCount != null || p.photoUrls.isNotEmpty()
         _state.update { it.copy(photosNextToken = null) } // never page place B with place A's cursor
         if (photoWorthy) _state.update { if (it.selected?.featureId == fid) it.copy(photosLoading = true) else it }
-        viewModelScope.launch {
+        photosJob?.cancel()
+        photosFullFid = if (full) fid else null
+        photosJob = viewModelScope.launch {
             // FIRST BATCH = ONE REQUEST (2026-09-23): the gallery RPC (hspqX) answers a plain request
             // once it carries Calibration.rpcContext, with each photo's date. The page walk (a whole
             // Google web app) runs only for "More photos" (it adds the Menu tab), or when the RPC
@@ -5059,26 +5067,57 @@ class MapViewModel @Inject constructor(
                         val sel = st.selected
                         if (sel?.featureId == fid) st.copy(selected = sel.copy(ratingHistogram = counts)) else st
                     }
+                }, onMenuUrl = { url ->
+                    _state.update { st ->
+                        val sel = st.selected
+                        if (sel?.featureId == fid && sel.menuUrl == null) st.copy(selected = sel.copy(menuUrl = url)) else st
+                    }
                 }, onPartial = { part ->
                     if (part.isNotEmpty()) _state.update { st ->
                         val sel = st.selected
-                        if (sel?.featureId == fid && st.photosLoading && part.size > sel.photoUrls.size) st.copy(
-                            selected = sel.copy(photoUrls = part.map { it.url }, photoDates = datesFor(part), photoCategories = part.map { it.category }),
-                        ) else st
+                        if (sel?.featureId == fid && st.photosLoading) {
+                            val merged = app.vela.core.data.MenuPhotos.mergeCategorized(
+                                existingUrls = sel.photoUrls,
+                                existingDates = sel.photoDates,
+                                existingCategories = sel.photoCategories,
+                                incoming = part,
+                                incomingDates = datesFor(part),
+                            )
+                            st.copy(
+                                selected = sel.copy(
+                                    photoUrls = merged.urls,
+                                    photoDates = merged.dates,
+                                    photoCategories = merged.categories,
+                                ),
+                            )
+                        } else st
                     }
                 })
             }.getOrDefault(emptyList())
             // Wait for the date fetch before the final apply so the settled gallery is dated
             // even when the RPC was slower than the walk (partials may have gone out dateless).
             datesJob?.join()
+            if (photosFullFid == fid) photosFullFid = null
             _state.update { st ->
                 val sel = st.selected
-                if (sel?.featureId == fid) st.copy(
-                    selected = if (gallery.isNotEmpty()) sel.copy(photoUrls = gallery.map { it.url }, photoDates = datesFor(gallery), photoCategories = gallery.map { it.category }) else sel,
-                    photosLoading = false,
-                    // A first batch that filled up means there is more to walk.
-                    morePhotosFor = if (!full && gallery.size >= FIRST_PHOTOS) fid else null,
-                ) else st
+                if (sel?.featureId == fid) {
+                    val updated = if (gallery.isNotEmpty()) {
+                        val merged = app.vela.core.data.MenuPhotos.mergeCategorized(
+                            existingUrls = sel.photoUrls,
+                            existingDates = sel.photoDates,
+                            existingCategories = sel.photoCategories,
+                            incoming = gallery,
+                            incomingDates = datesFor(gallery),
+                        )
+                        sel.copy(photoUrls = merged.urls, photoDates = merged.dates, photoCategories = merged.categories)
+                    } else sel
+                    st.copy(
+                        selected = updated,
+                        photosLoading = false,
+                        // A first batch that filled up means there is more to walk.
+                        morePhotosFor = if (!full && gallery.size >= FIRST_PHOTOS) fid else null,
+                    )
+                } else st
             }
         }
     }
