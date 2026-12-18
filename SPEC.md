@@ -6250,11 +6250,14 @@ sinks.
   `FanoutDials.KEEP_ORDER`, with school and park right after "places" because nothing else draws
   them while the ambient layer hides the basemap's icons, so a cap of 3 or more keeps them and a
   cap of 8 is the lean set. The terms kept are asked in the set's own order.
-- `maybeLoadAmbientPois` asks from `ambientMinZoom` (14, 13 to 17; below it the dots clear),
-  after a pan of `ambientMoveM` (180 m, 50 to 2,000) or a zoom change of `ambientZoomDelta`
-  (0.8, 0.3 to 3), `ambientSettleMs` (300 ms, 100 to 3,000) after the view settles, or
-  `ambientBothSettleMs` (1,500 ms, 300 to 5,000) in Both mode. Each is a dial in `AmbientDials`,
-  read through `AppTune`. Dial `ambientPrefetch` 0 turns off the neighbor prefetch (3.7).
+- `maybeLoadAmbientPois` asks from `ambientMinZoom` (14, 13 to 17; below it the fetch cancels and
+  cached dots stay loaded while MapLibre hides the layer below its minzoom so crossing z14 never
+  flips basemap POI visibility or re-tiles `openmaptiles`), after a pan of `ambientMoveM` (180 m,
+  50 to 2,000) or a zoom change of `ambientZoomDelta` (0.8, 0.3 to 3), `ambientSettleMs` (300 ms,
+  100 to 3,000) after the view settles, or `ambientBothSettleMs` (1,500 ms, 300 to 5,000) in Both
+  mode. `AMBIENT_SRC` builds its GeoJSON off the main thread and defers `setGeoJson` past active
+  pinches, pans and camera flights. Each dial is in `AmbientDials`, read through `AppTune`. Dial
+  `ambientPrefetch` 0 turns off the neighbor prefetch (3.7).
 - Partial paints escalate their batch (25 places, then 50 more, then 80 more once 100 are
   painted), because each re-runs whole-layer placement. A partial never shrinks the painted set.
 - Offline or with Google off (`googleOff()`), `maybeLoadAmbientPois` returns after the cache
@@ -7649,10 +7652,20 @@ disagree and nothing on the map shows it (flat building footprints never overlap
 
 - A layer is drawn whole from its minzoom and dropped whole under it, with no fade: a label fades
   only when it wins or loses its place. `ZoomFades` starts the opacity of the basemap's street
-  names, shields, town names, basemap places and one-way arrows, the footprints, trails, bike
-  paths, runways, sports fields, wetland and shopping blocks at 0 on their minzoom, full `SPAN`
-  (0.4) of a zoom above it. The opacity reads the zoom alone, so nothing is placed again for it.
-  It runs last in `applyMapTheme`, after the palette's flat opacities. Dial `zoomFades`.
+  names, shields, exit shields, town names, basemap places and one-way arrows, the footprints,
+  trails, bike paths, local/link/bridge/tunnel roads, rails, waterways, runways, sports fields,
+  wetland, shopping blocks, detail landuse fills (pitches, tracks, cemeteries, hospitals, schools,
+  plazas) and overlay icon layers (ambient POIs, traffic controls, speed cameras, Flock badges,
+  OSM stations) at 0 on their minzoom, full `SPAN` (0.4, or 0.6 for detail fills) of a zoom above
+  it; it also ramps `landcover_grass` and `landcover_wood` into full saturation across z10 to
+  z12.4, fades `landuse_residential` out across z11.4 to z12.4, and fades `vela-hillshade`
+  exaggeration out across z15 to z16 (with `Terrarium` DEM tiles capped at z13 so close zooms do
+  not fetch high-zoom elevation PNGs). The opacity reads the zoom alone, so nothing is placed again
+  for it. It runs last in `applyMapTheme`, after the palette's flat opacities. Dial `zoomFades`.
+  `MapLibreMapOptions` enables `asyncRendererCleanup`, style transitions use 300 ms placement
+  fades, `poi_r1`/`r7`/`r20`/`poi_transit` and `vela-ambient` use two `textVariableAnchor` slots
+  (matching `vela-places`), and stationary browse compass jitter under 1.5 degrees is ignored so
+  `ME_SRC` does not re-tile every second.
 - A layer's `maxzoom` is exclusive. Liberty's `building` fill is minzoom 13, maxzoom 14, so the
   palette functions set min 16 and max 24. Min alone leaves an empty range.
 - Draw order and placement order are the same thing. The topmost symbol layer places first.
@@ -8085,11 +8098,14 @@ viewport and shows the overlay only where OSM is sparse. Six rules:
 1. Probing is bounded by time (`OverlayGate`). `queryRenderedFeatures` is a synchronous round
    trip from the main thread to the render thread, and idle events can fire per frame. Events
    only ask: camera idle, render idle, the drive's timer and the gate's own retry. The gate probes
-   at z16 and above, only when the view's cell or integer zoom changed or tiles landed since the
+   at z16 and above, only when the view's cell changed (browse keys omit integer zoom because OSM
+   coverage comes from the same z14 basemap tiles across z16 to z18) or tiles landed since the
    last verdict (a render-idle event after a frame drawn while tiles were still loading), and a
-   run starts at least `MIN_GAP_MS` (1.2 s) after the last one ended. A redraw alone (the puck
-   redraws a still map every frame) asks nothing new. Probing straight from an idle event froze a
-   Pixel 4a to about 1 fps.
+   run starts at least `MIN_GAP_MS` (1.2 s) after the last one ended. On the browse map it waits
+   for active gestures and camera flights to finish, at least 600 ms after the last camera move,
+   and a settled render frame (`ovlRenderSettled`) before starting, and aborts an in-flight run if
+   a gesture, flight or zoom below z16 starts. A redraw alone (the puck redraws a still map every
+   frame) asks nothing new. Probing straight from an idle event froze a Pixel 4a to about 1 fps.
 2. Coverage is measured by area, never by feature count: tile generalization merges a dense
    downtown block into two or three giant polygons. Twelve screen points (a 3 by 4 grid) are
    tested against `building` and `building-3d`. A hit fraction of `OSM_COVER_FRAC` (0.18) or more
@@ -8101,12 +8117,12 @@ viewport and shows the overlay only where OSM is sparse. Six rules:
    a hidden overlay is set invisible once faded, so its tiles stop loading. A call blocked by the
    time floor schedules one deferred retry, or an uncommitted verdict sticks forever on an idle
    map.
-4. One probe per animation frame. Run back to back, the 12 probes stalled the main thread for 45
-   to 193 ms on a Pixel 4a. Spread over 12 frames the verdict lands about 200 ms later, which
-   nothing waits for. A gate call while a run is in flight returns. The time floor applies while
-   navigating too, and during a drive the gate probes only while the camera follows the car. A
-   detached camera is the user's pan, and the drive's timer (4.7a) probes again once the camera is
-   back on the car.
+4. One probe per animation frame while navigating, or spaced 32 ms apart while browsing. Run back
+   to back, the 12 probes stalled the main thread for 45 to 193 ms on a Pixel 4a. Spread across
+   frames the verdict lands a few hundred ms later, which nothing waits for. A gate call while a
+   run is in flight returns. The time floor applies while navigating too, and during a drive the
+   gate probes only while the camera follows the car. A detached camera is the user's pan, and the
+   drive's timer (4.7a) probes again once the camera is back on the car.
 5. During a drive the gate probes once per cell (about 550 m) the car enters: the camera never
    rests. On the bare map, while the camera has moved within `STILL_MS` (1 s), tiles that landed
    ask about the same cell again at most `MOVING_GAP_MS` (4 s) after the last run began; once the
