@@ -394,7 +394,15 @@ class GoogleMapsDataSource @Inject constructor(
                 "",
             )
         }
-        return SearchResult(query, CategoryFilter.applyIfEnabled(jsTransforms.refineSearch(places)), focus = focusPlace, strippedFocus = stripped, nameOrder = byName)
+        val refined = CategoryFilter.applyIfEnabled(jsTransforms.refineSearch(places))
+        return SearchResult(
+            query,
+            refined,
+            focus = focusPlace,
+            strippedFocus = stripped,
+            focusedSingle = focused && refined.size == 1,
+            nameOrder = byName,
+        )
     }
 
     /** Google answers a business NAME with one focused branch wherever the map is, and lists only

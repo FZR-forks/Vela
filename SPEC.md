@@ -6606,6 +6606,12 @@ when the feature ids match. Two requests at most.
 - A search from a close zoom holds its view: no fit under `HOLD_VIEW_SPAN_M` (2.5 km) with at
   least `HOLD_VIEW_HITS_NAME` (1, a name: `SearchKind.isName`) or `HOLD_VIEW_HITS_KIND` (3)
   results in the visible strip.
+- A normal search that returns a single place opens that place directly on the map instead of
+  showing a one-row results list (`SingleResult.directHit`, matching Google Maps). A single hit
+  stays in the results list while picking an endpoint or stop, navigating or searching along a
+  route, narrowing to the current view ("Search this area"), filtering by "Open now", or offering
+  other branches of a chain. A single focused place, area or address does not pull in unrelated
+  ambient POIs.
 - Opening a place flies to it at `browseZoom` (15.5, a dial) or the current zoom, whichever is
   closer; it never zooms out. A link's own zoom (`geo:...?z=`, `/@...,15z`) wins. An area result
   frames by its kind, opened or leading a results list (`Place.areaZoom`, carried on
