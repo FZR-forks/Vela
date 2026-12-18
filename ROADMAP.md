@@ -664,6 +664,10 @@ Each says what a check would look at. Take one off the list when it has been see
   emulator, light and dark, with the missing-voice card staying until answered. Check on a phone
   that the shade moves smoothly, that the pills read in Material You colors, and that a real
   faster-route offer still resolves at ten seconds.
+- The browse map's fades in place of hard zoom edges (SPEC 6.3, `ZoomFades`) and the stepped sort
+  keys (SPEC 5.3, `SymbolSort`): draw calls counted on an emulator. On a phone: a slow pinch from
+  z18 to z12 in a dense city with nothing coming or going in one frame, and the frame rate there
+  before and after.
 - The houses fading over zoom 16 to 15.5, and the footprint overlay fading when its gate flips
   (SPEC 4.7b, 6.4).
 - The gray cross-street bubbles keep their side and move only when the zoom settles
