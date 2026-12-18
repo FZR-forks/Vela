@@ -28,13 +28,14 @@ class TransitLineCache(private val dirOf: () -> File, private val now: () -> Lon
 
     @Serializable private data class CellDto(val v: Int = 0, val at: Long = 0, val lines: List<LineDto> = emptyList())
 
-    /** p: the points; k: the kind; c: the colors; n and m: the labels' names and their colors. */
+    /** p: the points; k: the kind; c: the colors; n and m: the labels' names and their colors; t: the visual tier. */
     @Serializable private data class LineDto(
         val p: String = "",
         val k: String = "",
         val c: List<String> = emptyList(),
         val n: List<String> = emptyList(),
         val m: List<String> = emptyList(),
+        val t: String = "",
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -53,8 +54,10 @@ class TransitLineCache(private val dirOf: () -> File, private val now: () -> Lon
         }
         val lines = dto.lines.mapNotNull { l ->
             val kind = runCatching { Transitous.Kind.valueOf(l.k) }.getOrNull() ?: return@mapNotNull null
+            val tier = runCatching { Transitous.Tier.valueOf(l.t) }.getOrNull()
+                ?: if (kind == Transitous.Kind.METRO) Transitous.Tier.SUBWAY else Transitous.Tier.RAIL
             val pts = runCatching { PolylineCodec.decode(l.p, PRECISION) }.getOrNull()?.takeIf { it.size >= 2 } ?: return@mapNotNull null
-            Transitous.MapLine(pts, l.c, kind, l.n.zip(l.m))
+            Transitous.MapLine(pts, l.c, kind, l.n.zip(l.m), tier)
         }
         return Cell(lines, dto.at)
     }
@@ -64,7 +67,7 @@ class TransitLineCache(private val dirOf: () -> File, private val now: () -> Lon
     @Synchronized
     fun write(key: String, lines: List<Transitous.MapLine>): Cell {
         val at = now()
-        val dtos = lines.map { l -> LineDto(PolylineCodec.encode(l.points, PRECISION), l.kind.name, l.colors, l.labels.map { it.first }, l.labels.map { it.second }) }
+        val dtos = lines.map { l -> LineDto(PolylineCodec.encode(l.points, PRECISION), l.kind.name, l.colors, l.labels.map { it.first }, l.labels.map { it.second }, l.tier.name) }
         val kept = dtos.zip(lines).mapNotNull { (d, l) ->
             val pts = PolylineCodec.decode(d.p, PRECISION).takeIf { it.size >= 2 } ?: return@mapNotNull null
             l.copy(points = pts)
@@ -105,7 +108,7 @@ class TransitLineCache(private val dirOf: () -> File, private val now: () -> Lon
         const val FRESH_MS = 7L * 24 * 3600 * 1000
         const val MAX_CELLS = 300
         const val MAX_BYTES = 32L * 1024 * 1024
-        private const val VERSION = 1
+        private const val VERSION = 4
         private const val PRECISION = 6
     }
 }

@@ -24,7 +24,7 @@ class TransitLineCacheTest {
         ),
         Transitous.MapLine(
             listOf(LatLng(40.75, -73.99), LatLng(40.76, -73.98), LatLng(40.77, -73.97)),
-            emptyList(), Transitous.Kind.TRAIN,
+            emptyList(), Transitous.Kind.TRAIN, tier = Transitous.Tier.SUBURBAN,
         ),
     )
 
@@ -37,6 +37,8 @@ class TransitLineCacheTest {
         assertEquals(written.fetchedAt, read.fetchedAt)
         assertEquals(2, read.lines.size)
         assertEquals(Transitous.Kind.METRO, read.lines[0].kind)
+        assertEquals(Transitous.Tier.SUBWAY, read.lines[0].tier)
+        assertEquals(Transitous.Tier.SUBURBAN, read.lines[1].tier)
         assertEquals(listOf("1" to "#d82233", "2" to "#d82233"), read.lines[0].labels)
         assertEquals(listOf("#d82233"), read.lines[0].colors)
         assertEquals(3, read.lines[1].points.size)

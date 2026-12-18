@@ -535,12 +535,22 @@ collapse its row.
 ### Rail lines in their own colors
 
 With "Highlight transit lines" on (off by default), the basemap's rail data is drawn as a plain
-two-color highlight. Above it, `Transitous.linesInBox` supplies track in each line's own color:
-trains from zoom 8, subway, tram and light rail from 10.5, with the lines' short names from 13.
-Lines that share track draw side by side. The plain highlight for a kind hides while colored
-lines of that kind are in view. Two switches pick trains, or subway and tram. The lines are
-hidden while a driving, walking or cycling route is on screen. The request grid, and which
-stretches of a reply are drawn, are in [SPEC 8, Lines on the map](../../SPEC.md#lines-on-the-map).
+two-color highlight. Above it, `Transitous.linesInBox` supplies track in each line's own color,
+clipped to each cell, deduplicated across twin directional tracks and overlapping heavy-rail
+corridors so every corridor draws as one clean centerline, stitched into continuous canonically
+oriented ribbons, and Chaikin-smoothed into two cross-fading zoom levels (generalized overview
+curves below z12.6 and smooth street-level curves above z11.8). Each kind fades in smoothly by
+zoom with slender Google Maps widths and a theme-matched casing: heavy rail across z7.5 to 9,
+subway and suburban rail across z9.5 to 11, trams sleeker across z11.2 to 12.6, and subway line
+pills as lightweight point midpoints across z12.8 to 13.6. Lines sharing a subway or suburban
+trunk draw side by side with a crisp casing gap; trams follow the city's official tram network
+color where unified (such as red in Berlin, Vienna and Munich) and regional rail keeps one
+deterministic dominant color. While the transit lines overlay is on, rail and subway stations
+appear from z11.5 and tram stops (with a tram badge) from z14 alongside the colored lines. The
+plain highlight for a kind hides while colored lines of that kind are in view, and previous cells
+stay visible while new cells load so lines do not flash. Two switches pick trains, or subway and
+tram. The lines are hidden while a driving, walking or cycling route is on screen. The request grid,
+and which stretches of a reply are drawn, are in [SPEC 8, Lines on the map](../../SPEC.md#lines-on-the-map).
 
 The colored lines of every map cell you have looked at are kept on the phone
 (`TransitLineCache`). A view seen before draws from there before any request goes out, which
