@@ -8113,15 +8113,39 @@ class MapViewModel @Inject constructor(
         if (_state.value.travelMode == TravelMode.TRANSIT) route(TravelMode.TRANSIT)
     }
 
-    /** Transit itineraries: Google's page first (traffic-aware and history-aware times), Transitous'
-     *  own planner when Google is off, answered nothing, or answered with walking only. One shape
-     *  either way. */
-    private suspend fun transitTrips(origin: LatLng, dest: LatLng, timeModeIn: Int = 0, timeEpochSecIn: Long? = null, prefer: Set<Int> = emptySet(), routePref: Int = 0): List<app.vela.core.model.TransitItinerary> {
+    /** Transit itineraries: Transitous' open planner first (single HTTP JSON call with realtime
+     *  delays, official line colors and full ride geometry, matching car routing speed), with
+     *  Google's hidden transit page as fallback where the planner has no coverage or for
+     *  "last available" without an explicit time. One shape either way. */
+    private suspend fun transitTrips(
+        origin: LatLng,
+        dest: LatLng,
+        timeModeIn: Int = 0,
+        timeEpochSecIn: Long? = null,
+        prefer: Set<Int> = emptySet(),
+        routePref: Int = 0,
+        allowGoogleFallback: Boolean = true,
+    ): List<app.vela.core.model.TransitItinerary> {
         // The screenshot clock dial turns "leave now" into "depart at" the pinned time.
         val demo = app.vela.ui.DemoClock.epochSec()
         val timeMode = if (timeModeIn == 0 && demo != null) 1 else timeModeIn
         val timeEpochSec = if (timeModeIn == 0 && demo != null) demo else timeEpochSecIn
-        val google = if (googleOff()) emptyList() else runCatching { webDirections.transit(origin, dest, timeMode, timeEpochSec, prefer, routePref) }.getOrDefault(emptyList())
+        val canAskGoogle = allowGoogleFallback && !googleOff()
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        if (app.vela.core.data.transit.TransitOrder.preferPlannerFirst(timeMode, timeEpochSec)) {
+            val planned = withContext(Dispatchers.IO) {
+                runCatching { app.vela.core.data.transit.Transitous.plan(http, origin, dest, timeMode, timeEpochSec, prefer) }.getOrDefault(emptyList())
+            }
+            if (planned.isNotEmpty()) {
+                android.util.Log.i("VelaTransit", "planner answered ${planned.size} trip(s) in ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+                return app.vela.core.data.transit.TransitOrder.byPreference(planned, routePref)
+            }
+            if (!canAskGoogle) return emptyList()
+            val google = runCatching { webDirections.transit(origin, dest, timeMode, timeEpochSec, prefer, routePref) }.getOrDefault(emptyList())
+            android.util.Log.i("VelaTransit", "planner empty, google fallback ${google.size} trip(s) in ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+            return google
+        }
+        val google = if (!canAskGoogle) emptyList() else runCatching { webDirections.transit(origin, dest, timeMode, timeEpochSec, prefer, routePref) }.getOrDefault(emptyList())
         val walkOnly = app.vela.core.data.transit.TransitOrder.walkOnly(google)
         if (google.isNotEmpty() && !walkOnly) return google
         val planned = withContext(Dispatchers.IO) {
@@ -8140,7 +8164,7 @@ class MapViewModel @Inject constructor(
         _state.update { it.copy(routes = emptyList(), activeRoute = null, transit = emptyList(), transitLoading = true, transitPreview = null, status = null) }
         val prefer = _state.value.transitPrefer
         val routePref = _state.value.transitRoutePref
-        viewModelScope.launch {
+        routeJob = viewModelScope.launch {
             val trips = transitTrips(origin, dest, timeMode, timeEpochSec, prefer, routePref)
             _state.update {
                 if (it.travelMode != TravelMode.TRANSIT) it // user switched away mid-load
@@ -8196,10 +8220,10 @@ class MapViewModel @Inject constructor(
         modeEtaJob?.cancel()
         val known = modeEtaCache[key].orEmpty()
         // Drive from Google's reply alone (MapDataSource.driveEta), the open router's modes next;
-        // transit last because it is a hidden-WebView page load.
+        // transit asks the open planner first and only falls back to Google's page when live
+        // traffic is on.
         val missing = listOf(TravelMode.DRIVE, TravelMode.WALK, TravelMode.BICYCLE, TravelMode.TRANSIT)
             .filter { it != except && it !in known }
-            .filter { it != TravelMode.TRANSIT || app.vela.core.data.RoutingPrefs.googleTraffic || googleOff() } // a Google page load, unless the planner answers
             .filter { ModeEtaDials.on(it) } // a mode's dial can turn its prefetch off
         if (missing.isEmpty()) return
         modeEtaJob = viewModelScope.launch {
@@ -8208,7 +8232,10 @@ class MapViewModel @Inject constructor(
                 if (_state.value.travelMode == m) continue // the user tapped it; route() is on it
                 val eta = runCatching {
                     when (m) {
-                        TravelMode.TRANSIT -> transitTrips(origin, dest, timeMode, timeEpochSec).firstOrNull()?.durationText?.let(::transitChipText)
+                        TravelMode.TRANSIT -> transitTrips(
+                            origin, dest, timeMode, timeEpochSec,
+                            allowGoogleFallback = app.vela.core.data.RoutingPrefs.googleTraffic,
+                        ).firstOrNull()?.durationText?.let(::transitChipText)
                         // One number: not the whole route build (the matcher, the tiles, the turn-ban probes).
                         TravelMode.DRIVE -> dataSource.driveEta(origin, dest, stops, avoidTolls, avoidHighways, avoidFerries)?.let { formatDuration(it) }
                         else -> shownDuration(dataSource.directions(origin, dest, m, stops, avoidTolls, avoidHighways, avoidFerries))?.let { formatDuration(it) }

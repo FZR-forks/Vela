@@ -16,6 +16,13 @@ object TransitOrder {
      *  may still have one (Niš's suburban lines are in its feed and not in Google's, #809). */
     fun walkOnly(trips: List<TransitItinerary>): Boolean = trips.isNotEmpty() && trips.all { !rides(it) }
 
+    /** Whether the open planner (`Transitous.plan`) should answer before Google's hidden WebView.
+     *  True for leave now (0), depart at (1) and arrive by (2), where the open planner answers in
+     *  a single HTTP call with realtime delays and real ride geometry. False for "last available"
+     *  (3) without an explicit time, which only Google's page flag models. */
+    fun preferPlannerFirst(timeMode: Int, timeEpochSec: Long?): Boolean =
+        timeMode != 3 || timeEpochSec != null
+
     /** The open planner's itineraries that ride something, ordered by [pref], ahead of Google's
      *  [walk]; [walk] alone when the planner has none. */
     fun ridesBeforeWalk(walk: List<TransitItinerary>, planned: List<TransitItinerary>, pref: Int): List<TransitItinerary> {

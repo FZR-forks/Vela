@@ -83,6 +83,13 @@ abstract class HiddenWebView(
     /** Run [js] in the current page on the main thread (no-op when there is no view). */
     protected suspend fun evaluate(js: String) = withContext(Dispatchers.Main) { webView?.evaluateJavascript(JsNames.of(js), null) }
 
+    /** Extra resource block beyond [BlockedHosts] (e.g. map tiles, fonts and images on pages that
+     *  only read JS state and never render to the screen). */
+    protected open fun shouldBlockResource(request: WebResourceRequest): Boolean = false
+
+    /** Called as soon as the new page commits visually, before subresources finish loading. */
+    protected open fun onPageCommitVisible(view: WebView, url: String?, requestId: String) {}
+
     /** A page finished loading for the request [requestId]: evaluate the extractor for it. */
     protected abstract fun onPageFinished(view: WebView, url: String?, requestId: String)
 
@@ -161,7 +168,7 @@ abstract class HiddenWebView(
                 // Ads and third-party telemetry the page embeds get an empty answer here as in the
                 // reviews panel (issue #751: a tracker blocker counted googlesyndication every
                 // minute); the scrape never reads them.
-                if (request != null && BlockedHosts.blocked(request)) return BlockedHosts.empty()
+                if (request != null && (BlockedHosts.blocked(request) || shouldBlockResource(request))) return BlockedHosts.empty()
                 return WebProxy.intercept(request)
             }
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -169,6 +176,9 @@ abstract class HiddenWebView(
                 val scheme = u.scheme
                 if (scheme != "https" && scheme != "http") return true
                 return !allowNavigation(u)
+            }
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                if (view != null && url != "about:blank") this@HiddenWebView.onPageCommitVisible(view, url, currentId)
             }
             override fun onPageFinished(view: WebView?, url: String?) {
                 // Bake THIS page's request id in, so a late poller can only complete its own request.
