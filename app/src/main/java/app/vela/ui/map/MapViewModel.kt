@@ -11075,6 +11075,9 @@ class MapViewModel @Inject constructor(
     private var flockOnRoute: List<app.vela.core.data.AlprCamera>? = null // the cameras on those routes, once worked out
     private var flockOnRouteJobKey = 0 // the route set that work was started for
     private var transitStopsBox: DoubleArray? = null
+    private var transitStopsMode: Int = -1 // 0 = stations only (<z12.6), 1 = +trams (<z14.5), 2 = +buses
+    private val transitStopsModeBoxes = arrayOfNulls<DoubleArray>(3)
+    private val transitStopsModeStops = arrayOfNulls<List<app.vela.core.data.transit.Transitous.MapStop>>(3)
     private val transitStopsFetch = ViewFetch(viewModelScope)
     private val transitStopCache by lazy { app.vela.data.TransitStopCache(appContext) }
     private val transitBoardCache by lazy { app.vela.data.TransitBoardCache(appContext) }
@@ -11361,17 +11364,27 @@ class MapViewModel @Inject constructor(
     }
     private val transitLineCache by lazy { app.vela.core.data.transit.TransitLineCache({ java.io.File(appContext.filesDir, "transit_lines") }) }
     private var transitLinesKey: String? = null
+    private var transitLinesLoadedApiZoom: Int = -1
+    private var transitLinesLoadedCells: Set<Pair<Int, Int>> = emptySet()
     private var transitLinesJob: Job? = null
 
     private fun refreshTransitLines(south: Double, west: Double, north: Double, east: Double, zoom: Double) {
         val metroOn = app.vela.ui.TransitLayer.metro.value
         val trainsOn = app.vela.ui.TransitLayer.trains.value
-        val off = !app.vela.ui.TransitLayer.on.value || (!metroOn && !trainsOn) || zoom < TRANSIT_LINES_MIN_ZOOM ||
+        val disabled = !app.vela.ui.TransitLayer.on.value || (!metroOn && !trainsOn) ||
             (_state.value.navigating && _state.value.travelMode == TravelMode.DRIVE)
-        if (off) {
+        if (disabled) {
             transitLinesKey = null
+            transitLinesLoadedApiZoom = -1
+            transitLinesLoadedCells = emptySet()
             transitLinesJob?.cancel()
             if (_state.value.transitLines.isNotEmpty()) _state.update { it.copy(transitLines = emptyList()) }
+            return
+        }
+        if (zoom < TRANSIT_LINES_MIN_ZOOM) {
+            // Keep cached transit lines loaded while zoomed out past the layer's fade-out so
+            // zooming out and back in never tears down and rebuilds the GeoJSON sources.
+            transitLinesJob?.cancel()
             return
         }
         // When only trains are enabled, service zoom 8 already carries suburban (S-Bahn) and
@@ -11387,6 +11400,13 @@ class MapViewModel @Inject constructor(
         val cells = (i0..i1).flatMap { i -> (j0..j1).map { j -> i to j } }
             .sortedBy { (i, j) -> (i - ci) * (i - ci) + (j - cj) * (j - cj) }
             .take(app.vela.core.data.OpenServiceDials.transitLineCells())
+        fun cellKeyOf(c: Pair<Int, Int>) = "$apiZoom:${c.first}:${c.second}"
+        // When zooming in inside an already-published superset of fresh cells at the same service
+        // zoom, keep the loaded GeoJSON as-is instead of discarding surrounding cells only to
+        // rebuild and re-upload them on zoom-out.
+        if (apiZoom == transitLinesLoadedApiZoom && _state.value.transitLines.isNotEmpty() &&
+            cells.all { c -> c in transitLinesLoadedCells && transitLineCells[cellKeyOf(c)]?.let { transitLineCache.isFresh(it) } == true }
+        ) return
         val key = "$apiZoom:" + cells.joinToString(",") { "${it.first}/${it.second}" }
         if (key == transitLinesKey) return
         transitLinesKey = key
@@ -11395,6 +11415,7 @@ class MapViewModel @Inject constructor(
             delay(400)
             fun cellKey(c: Pair<Int, Int>) = "$apiZoom:${c.first}:${c.second}"
             var lastPublishMs = 0L
+            var publishedOnce = false
             suspend fun publish(force: Boolean) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 val minGap = if (_state.value.transitLines.isNotEmpty()) 850L else 450L
@@ -11417,6 +11438,9 @@ class MapViewModel @Inject constructor(
                 }
                 if (!force && lines.isEmpty() && _state.value.transitLines.isNotEmpty()) return
                 lastPublishMs = android.os.SystemClock.elapsedRealtime()
+                publishedOnce = true
+                transitLinesLoadedApiZoom = apiZoom
+                transitLinesLoadedCells = cells.filter { transitLineCells[cellKey(it)] != null }.toSet()
                 _state.update { it.copy(transitLines = lines) }
             }
             publish(force = false)
@@ -11432,7 +11456,7 @@ class MapViewModel @Inject constructor(
             }
             // "Use less data" shows what is kept and asks for nothing.
             if (app.vela.core.data.LowDataMode.enabled) {
-                publish(force = true)
+                if (!publishedOnce) publish(force = true)
                 return@launch
             }
             var fetched = 0; var failed = 0
@@ -11457,7 +11481,7 @@ class MapViewModel @Inject constructor(
                     publish(force = false)
                 }
             }.joinAll()
-            if (fetched > 0 || kept.isEmpty()) publish(force = true)
+            if (fetched > 0 || !publishedOnce) publish(force = true)
             if (failed > 0) transitLinesKey = null
             android.util.Log.i("VelaTransit", "lines: ${cells.size} cells (kept ${kept.size}, fetched $fetched, failed $failed, service zoom $apiZoom) in ${System.currentTimeMillis() - t0} ms")
         }
@@ -11472,30 +11496,67 @@ class MapViewModel @Inject constructor(
         // whole drive would otherwise fire at nav zoom.
         if (_state.value.navigating) return
         // Transit-stop toggle (user 2026-07-15): treat "off" like zoomed-out - clear + skip.
-        // When the transit lines overlay is on, pull stops one zoom earlier (z14) so stations and
-        // tram stops appear alongside the colored lines the way Google Maps' transit layer does.
-        val stopMinZoom = app.vela.core.data.OpenServiceDials.transitStopsMinZoom().let {
-            if (app.vela.ui.TransitLayer.on.value) (it - 1.0).coerceAtLeast(14.0) else it
-        }
-        if (!app.vela.ui.MapPoiPrefs.showTransit.value || zoom < stopMinZoom) {
+        // When the transit lines overlay is on, pull rail/suburban hubs from z10.4 (1 mi = Google
+        // z12), adding trams from z12.6 (1000 ft) and buses from z14.5 (200 ft), matching Google
+        // Maps' progressive station density without flooding city zooms with bus stops.
+        val overlayOn = app.vela.ui.TransitLayer.on.value
+        val stopMinZoom = if (overlayOn) 10.4 else app.vela.core.data.OpenServiceDials.transitStopsMinZoom()
+        if (!app.vela.ui.MapPoiPrefs.showTransit.value) {
             transitStopsBox = null
+            transitStopsMode = -1
+            for (m in transitStopsModeBoxes.indices) {
+                transitStopsModeBoxes[m] = null
+                transitStopsModeStops[m] = null
+            }
             transitStopsFetch.cancel()
             if (_state.value.transitStops.isNotEmpty()) _state.update { it.copy(transitStops = emptyList()) }
             return
         }
+        if (zoom < stopMinZoom) {
+            // Keep cached stops loaded while zoomed out past the layer's minZoom (MapLibre already
+            // hides the layer on the GPU) so zooming out and back in never toggles basemap filters.
+            transitStopsFetch.cancel()
+            return
+        }
+        val neededMode = when {
+            zoom >= 14.5 || !overlayOn -> 2
+            zoom >= 12.6 -> 1
+            else -> 0
+        }
         val cLat = (south + north) / 2; val cLng = (west + east) / 2
-        transitStopsBox?.let { b ->
+        val viewLat = (north - south).coerceAtLeast(1e-5)
+        val viewLng = (east - west).coerceAtLeast(1e-5)
+        fun boxCovers(b: DoubleArray): Boolean {
             val insLat = (b[2] - b[0]) * 0.25; val insLng = (b[3] - b[1]) * 0.25
-            if (cLat in (b[0] + insLat)..(b[2] - insLat) && cLng in (b[1] + insLng)..(b[3] - insLng)) return
+            val wideEnough = (b[2] - b[0]) >= viewLat * 0.80 && (b[3] - b[1]) >= viewLng * 0.80
+            return wideEnough && cLat in (b[0] + insLat)..(b[2] - insLat) && cLng in (b[1] + insLng)..(b[3] - insLng)
+        }
+        transitStopsBox?.let { b ->
+            if (transitStopsMode >= neededMode && boxCovers(b)) return
+        }
+        // Check cached coverage boxes at or above neededMode: when zooming back out from street
+        // zoom, our merged GeoJSON already holds the wider mode-0/mode-1/mode-2 stops loaded earlier.
+        for (m in neededMode..2) {
+            val mb = transitStopsModeBoxes[m] ?: continue
+            if (!transitStopsModeStops[m].isNullOrEmpty() && boxCovers(mb)) return
         }
         // A request that is out lands before the next view is asked (ViewFetch): while the map
         // follows a moving fix the view comes once a second, sooner than a slow link answers.
         transitStopsFetch.ask(350, send = send@{
-            val padLat = (north - south) * 0.5; val padLng = (east - west) * 0.5
+            val pad = if (neededMode < 2) 0.15 else 0.5
+            val padLat = viewLat * pad; val padLng = viewLng * pad
             val s0 = south - padLat; val n0 = north + padLat; val w0 = west - padLng; val e0 = east + padLng
             val t0 = android.os.SystemClock.elapsedRealtime()
-            val live = withContext(Dispatchers.IO) {
+            val liveRaw = withContext(Dispatchers.IO) {
                 runCatching { app.vela.core.data.transit.Transitous.stopsInBox(http, s0, w0, n0, e0) }.getOrNull()
+            }
+            val live = liveRaw?.let { list ->
+                if (neededMode == 2) list
+                else withContext(Dispatchers.Default) {
+                    list.filter { st ->
+                        app.vela.core.data.transit.TransitStationBadges.isStationStop(st.modes, includeTrams = neededMode >= 1)
+                    }
+                }
             }
             val stops = if (live != null) {
                 withContext(Dispatchers.IO) { runCatching { transitStopCache.store(s0, w0, n0, e0, live) } }
@@ -11505,16 +11566,39 @@ class MapViewModel @Inject constructor(
                 // is drawn (don't blank the layer on a blip) and leave the box unset so we retry.
                 withContext(Dispatchers.IO) { runCatching { transitStopCache.lookup(s0, w0, n0, e0) }.getOrNull() } ?: return@send false
             }
-            transitStopsBox = doubleArrayOf(s0, w0, n0, e0)
+            val newBox = doubleArrayOf(s0, w0, n0, e0)
+            transitStopsBox = newBox
+            transitStopsMode = neededMode
+            // Only replace this mode's cached wide box if the previous box did not already cover
+            // the new fetch (so zooming deeper never shrinks and forgets a wider coverage box).
+            val prevModeBox = transitStopsModeBoxes[neededMode]
+            val prevCoversNew = prevModeBox != null &&
+                s0 >= prevModeBox[0] && w0 >= prevModeBox[1] && n0 <= prevModeBox[2] && e0 <= prevModeBox[3]
+            if (!prevCoversNew) {
+                transitStopsModeBoxes[neededMode] = newBox
+                transitStopsModeStops[neededMode] = stops
+            }
             // The station table for the view's region, when dial osmStations is on (SPEC 8,
             // Stations from OSM); without one the feed rules group alone.
             withContext(Dispatchers.IO) { runCatching { app.vela.data.OsmStationFiles.ensure(appContext, (south + north) / 2, (west + east) / 2) } }
+            // Merge cached stops from any wider mode boxes covering this viewport center so
+            // zooming back out keeps every tier on the GPU without refetching or re-uploading.
+            val seen = HashSet<String>(stops.size + 256)
+            val combined = ArrayList<app.vela.core.data.transit.Transitous.MapStop>(stops.size + 256)
+            for (st in stops) if (seen.add(st.stopId)) combined.add(st)
+            for (m in 0..2) {
+                val mb = transitStopsModeBoxes[m] ?: continue
+                val cached = transitStopsModeStops[m] ?: continue
+                if (cLat in mb[0]..mb[2] && cLng in mb[1]..mb[3]) {
+                    for (st in cached) if (seen.add(st.stopId)) combined.add(st)
+                }
+            }
             // One icon per stop or station, by the one grouping rule every board path also uses
             // (Transitous.stopIcons): bays onto their parent, a directional pair onto its midpoint,
             // one station's several feeds onto one badge. The icon carries every mode of its
             // stops: the stop filter in Settings asks "does anything of this kind stop here".
-            val icons = withContext(Dispatchers.Default) { app.vela.core.data.transit.Transitous.stopIcons(stops) }
-            android.util.Log.i("VelaTransit", "transit stops: ${stops.size} (${if (live != null) "live" else "cached"}), ${icons.size} icons, ${icons.count { app.vela.core.data.transit.Transitous.isStation(it) }} stations in ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+            val icons = withContext(Dispatchers.Default) { app.vela.core.data.transit.Transitous.stopIcons(combined) }
+            android.util.Log.i("VelaTransit", "transit stops (mode=$neededMode z=${"%.1f".format(zoom)}): ${stops.size} (${if (live != null) "live" else "cached"}), ${icons.size} icons, ${icons.count { app.vela.core.data.transit.Transitous.isStation(it) }} stations in ${android.os.SystemClock.elapsedRealtime() - t0} ms")
             _state.update { it.copy(transitStops = icons) }
             true
         }, landed = {
@@ -11527,11 +11611,18 @@ class MapViewModel @Inject constructor(
      *  DIRECTLY by stop id - no Google resolution, no name correlation. */
     fun onTransitStopTap(stop: app.vela.core.data.transit.Transitous.MapStop) {
         if (_state.value.navigating) return // dead during a live drive, like onPoiTap
+        val category = when (app.vela.core.data.transit.TransitStationBadges.classifyStop(stop.modes, app.vela.core.data.transit.TransitStationBadges.Region.GLOBAL).tier) {
+            app.vela.core.data.transit.TransitStationBadges.Tier.HUB,
+            app.vela.core.data.transit.TransitStationBadges.Tier.SUBURBAN -> "Train station"
+            app.vela.core.data.transit.TransitStationBadges.Tier.METRO -> "Subway station"
+            app.vela.core.data.transit.TransitStationBadges.Tier.TRAM -> "Tram stop"
+            app.vela.core.data.transit.TransitStationBadges.Tier.BUS -> "Bus stop"
+        }
         val placeholder = Place(
             id = "gtfs:${stop.stopId}",
             name = stop.name,
             location = app.vela.core.model.LatLng(stop.lat, stop.lon),
-            category = "Bus stop",
+            category = category,
         )
         reviewsJob?.cancel()
         _state.update {
