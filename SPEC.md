@@ -9078,9 +9078,11 @@ is on screen (`nonTransitRouteUp` in `MapSurface`): orange and red lines read as
 - Lines come per grid cell: `TRANSIT_LINE_CELL_METRO_DEG` (0.05) at subway level,
   `TRANSIT_LINE_CELL_RAIL_DEG` (0.5) for rail only. A view padded by a quarter takes at most
   `TRANSIT_LINE_CELLS_PER_VIEW` (24, dial `transitLineCells`, 4 to 48), nearest first, three at
-  a time (`transitLineConcurrency`, 1 to 6), coalescing publishes every 450 ms and keeping the
-  previous lines on screen while new cells load so nothing flashes empty;
-  `TRANSIT_LINE_CELLS_KEPT` (96) stay in an LRU. A line returned by two cells draws once.
+  a time (`transitLineConcurrency`, 1 to 6), coalescing publishes every 450 ms, skipping work when
+  every needed fresh cell at the same service zoom is already loaded, and keeping cached lines on
+  the GPU below `TRANSIT_LINES_MIN_ZOOM` (only clearing when toggled off) so zooming across
+  thresholds never flashes empty or re-uploads; `TRANSIT_LINE_CELLS_KEPT` (96) stay in an LRU. A
+  line returned by two cells draws once.
 - Every fetched cell is kept on the phone (`TransitLineCache`, `files/transit_lines/`, cache
   version 4, one JSON file a cell, lines as encoded polylines at 6 decimals with their visual
   tier). A cell kept there is drawn before any request, so a view seen before has its colors at
@@ -9097,8 +9099,10 @@ is on screen (`nonTransitRouteUp` in `MapSurface`): orange and red lines read as
   the smooth overlay.
 - When "Highlight transit lines" is on, `vela-transit-stops` fetches rail and metro stations from
   z10.4 (1 mi, with tight 0.15x padding and bus stops filtered out below z14.5 before grouping and
-  caching), builds its GeoJSON off the main thread, and reveals tiers progressively with smooth GPU
-  opacity fades like Google Maps: mainline rail hubs (long-distance/high-speed/night-rail priority
+  caching), keeps cached stops loaded below minzoom and preserves wider per-mode coverage boxes so
+  zooming in and back out does not refetch or flip basemap filters, builds its GeoJSON off the main
+  thread, and reveals tiers progressively with smooth GPU opacity fades like Google Maps: mainline
+  rail hubs (long-distance/high-speed/night-rail priority
   0, standalone regional rail priority 1) and suburban/S-Bahn or tram-train stations (priority
   2/2.5) from z10.4, subway/U-Bahn from z12, tram stops from z13 (1000 ft), and bus stops from z15
   (200 ft), with collision enabled (`iconAllowOverlap = false`) so major hubs always place cleanly
