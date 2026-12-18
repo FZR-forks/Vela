@@ -26,6 +26,7 @@ import app.vela.core.location.LocationProvider
 import app.vela.core.model.LatLng
 import app.vela.core.model.Place
 import app.vela.core.model.areaZoom
+import app.vela.core.model.isAreaOrAddress
 import app.vela.core.model.Review
 import app.vela.core.model.Route
 import app.vela.core.model.SavedPlace
@@ -2457,7 +2458,13 @@ class MapViewModel @Inject constructor(
             // plain results instead of routing between its halves.
             val whole = runCatching { dataSource.search("$from to $to", near, rankFrom = bias).places }.getOrDefault(emptyList())
             if (whole.any { it.name.contains("$from to $to", ignoreCase = true) }) {
-                _state.update { it.copy(query = "$from to $to", results = whole, searching = false, resultsCollapsed = false, selected = null) }
+                val direct = directSingleHit(whole)
+                if (direct != null) {
+                    _state.update { it.copy(query = "$from to $to", results = emptyList(), searching = false, resultsCollapsed = false) }
+                    selectPlace(direct)
+                } else {
+                    _state.update { it.copy(query = "$from to $to", results = whole, searching = false, resultsCollapsed = false, selected = null) }
+                }
                 return@launch
             }
             // A route ENDPOINT is usually a town or an address, not the nearest business whose
@@ -3229,7 +3236,11 @@ class MapViewModel @Inject constructor(
                         runCatching { offlinePoiStore.count() > 0 || addressStore.count() > 0 || addressStore.streetCount() > 0 }.getOrDefault(false)
                     merged to have
                 }
-                _state.update {
+                val directOffline = directSingleHit(offline)
+                if (directOffline != null) {
+                    _state.update { it.copy(results = emptyList(), status = null, searching = false, resultsCollapsed = false) }
+                    selectPlace(directOffline)
+                } else _state.update {
                     when {
                         // No "Offline results" banner — the quiet offline indicator (globe-slash + the
                         // grayed "Offline" in the search bar) already says we're offline.
@@ -3293,13 +3304,25 @@ class MapViewModel @Inject constructor(
                 val homeHits = if (refused || soonFor != null) emptyList() else homeNameHits(q, near, res.places)
                 if (homeHits.isNotEmpty()) {
                     android.util.Log.i("VelaSearch", "far view: ${homeHits.size} name match(es) near you replace ${res.places.size} far result(s)")
+                    moreSearch = null
+                    val directHome = if (openDirectionsOnResult) null else directSingleHit(homeHits, openNowFiltered = openNowBase != null)
+                    if (directHome != null) {
+                        _state.update {
+                            it.copy(
+                                results = emptyList(), status = null, searching = false, offline = false,
+                                resultsCollapsed = false, resultsMoreQuery = null, resultsLoadingMore = false,
+                                resultsBranches = false, resultsBranchesLoaded = false,
+                            )
+                        }
+                        selectPlace(directHome)
+                        return@launch
+                    }
                     _state.update {
                         it.copy(
                             results = shownFromYou(it, homeHits), selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null,
                             status = null, searching = false, offline = false, resultsMoreQuery = null, resultsLoadingMore = false, resultsBranches = false, resultsBranchesLoaded = false,
                         )
                     }
-                    moreSearch = null
                     if (openDirectionsOnResult) {
                         openDirectionsOnResult = false
                         homeHits.first().let { top -> selectPlace(top); routeToSelected() }
@@ -3330,7 +3353,10 @@ class MapViewModel @Inject constructor(
                     // it - append matching ambient places the search missed, nearest first.
                     // APPENDED, never reshuffled: the distance re-rank experiment on the dot
                     // layer taught us not to touch Google's ordering. Zero extra network.
-                    val ambientExtra = if (near != null && !app.vela.core.data.OfflineAddressStore.looksLikeAddress(q)) {
+                    // A single focused place, area or address shows alone: do not mix in unrelated
+                    // ambient POIs that happen to share a word in their name.
+                    val focusedAlone = res.places.size == 1 && (res.focusedSingle || res.places[0].isAreaOrAddress())
+                    val ambientExtra = if (near != null && !focusedAlone && !app.vela.core.data.OfflineAddressStore.looksLikeAddress(q)) {
                         val qn = q.trim().lowercase().trimEnd('s')
                         if (qn.length < 3) emptyList()
                         else _state.value.ambientPois
@@ -3360,33 +3386,53 @@ class MapViewModel @Inject constructor(
                     if (soon != null && soon.kept == 0) {
                         android.widget.Toast.makeText(appContext, R.string.search_open_now_none, android.widget.Toast.LENGTH_LONG).show()
                     }
-                    _state.update {
-                        // Keep the directions DESTINATION (held in `selected`) while picking an origin/stop —
-                        // else typing the origin query wiped the "To" and the panel showed an empty
-                        // "Destination" with stale routes (the from-here edit cleared where you were going).
-                        // A live scrape succeeding is definitive proof we're online — clear a stuck
-                        // offline flag (the network callback can miss an event after doze and leave
-                        // `offline` latched until relaunch; seen on-device 2026-07-09).
-                        it.copy(
-                            // Rows that ARE the typed address come nearest-first, ahead of everything else.
-                            results = shownFromYou(it, soon?.places ?: listed), selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null, status = null, searching = false, offline = false,
-                            // The chip opens on unless nothing at all is open or opening soon.
-                            // The mark was set as the search started; a chip turned off meanwhile stays off.
-                            openNowAuto = if (soon == null) it.openNowAuto else it.openNowAuto.takeIf { soon.kept > 0 },
-                            // Three full pages back = the window holds more; offer the next three.
-                            resultsMoreQuery = if (!refused && (res.places.size >= 40 || res.focus != null)) q else null, resultsLoadingMore = false,
-                            resultsBranches = res.focus != null, resultsBranchesLoaded = false,
-                        )
-                    }
-                    if (refused) showStatus(appContext.getString(R.string.mapvm_google_refused_open))
-                    moreSearch = Triple(q, near, spanM); moreFromPage = 3; branchFocus = res.focus; branchStripped = res.strippedFocus
-                    // "Navigate to X": the top hit is the destination, straight into the chooser.
-                    if (openDirectionsOnResult) {
-                        openDirectionsOnResult = false
-                        (localAddrs + addressFirst(geocoded, res.places, near, ::carries)).firstOrNull()?.let { top -> selectPlace(top); routeToSelected() }
-                    } else landmarkTop?.let { top ->
-                        val s = _state.value
-                        if (!s.pickingOrigin && !s.pickingDest && !s.pickingStop) selectPlace(top)
+                    val finalResults = soon?.places ?: listed
+                    val directHit = if (openDirectionsOnResult) null else directSingleHit(
+                        places = finalResults,
+                        narrowedToView = viewBox != null,
+                        openNowFiltered = openNowBase != null || soonFor != null,
+                        hasOtherBranches = res.focus != null,
+                    )
+                    if (directHit != null) {
+                        _state.update {
+                            it.copy(
+                                results = emptyList(), status = null, searching = false, offline = false,
+                                openNowAuto = null, resultsCollapsed = false, resultsMoreQuery = null,
+                                resultsLoadingMore = false, resultsBranches = false, resultsBranchesLoaded = false,
+                            )
+                        }
+                        if (refused) showStatus(appContext.getString(R.string.mapvm_google_refused_open))
+                        moreSearch = null; branchFocus = null; branchStripped = false
+                        selectPlace(directHit)
+                    } else {
+                        _state.update {
+                            // Keep the directions DESTINATION (held in `selected`) while picking an origin/stop -
+                            // else typing the origin query wiped the "To" and the panel showed an empty
+                            // "Destination" with stale routes (the from-here edit cleared where you were going).
+                            // A live scrape succeeding is definitive proof we're online - clear a stuck
+                            // offline flag (the network callback can miss an event after doze and leave
+                            // `offline` latched until relaunch; seen on-device 2026-07-09).
+                            it.copy(
+                                // Rows that ARE the typed address come nearest-first, ahead of everything else.
+                                results = shownFromYou(it, finalResults), selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null, status = null, searching = false, offline = false,
+                                // The chip opens on unless nothing at all is open or opening soon.
+                                // The mark was set as the search started; a chip turned off meanwhile stays off.
+                                openNowAuto = if (soon == null) it.openNowAuto else it.openNowAuto.takeIf { soon.kept > 0 },
+                                // Three full pages back = the window holds more; offer the next three.
+                                resultsMoreQuery = if (!refused && (res.places.size >= 40 || res.focus != null)) q else null, resultsLoadingMore = false,
+                                resultsBranches = res.focus != null, resultsBranchesLoaded = false,
+                            )
+                        }
+                        if (refused) showStatus(appContext.getString(R.string.mapvm_google_refused_open))
+                        moreSearch = Triple(q, near, spanM); moreFromPage = 3; branchFocus = res.focus; branchStripped = res.strippedFocus
+                        // "Navigate to X": the top hit is the destination, straight into the chooser.
+                        if (openDirectionsOnResult) {
+                            openDirectionsOnResult = false
+                            (localAddrs + addressFirst(geocoded, res.places, near, ::carries)).firstOrNull()?.let { top -> selectPlace(top); routeToSelected() }
+                        } else landmarkTop?.let { top ->
+                            val s = _state.value
+                            if (!s.pickingOrigin && !s.pickingDest && !s.pickingStop) selectPlace(top)
+                        }
                     }
                 } else {
                     // The Open now default found nothing open (#1027): the plain search instead, with
@@ -3407,7 +3453,11 @@ class MapViewModel @Inject constructor(
                     // isn't showing up" report): try the on-device OSM index (it may hold a small local
                     // place Google misses), and if that's empty too, say "No results" plainly.
                     val offline = offlineSearch(plain ?: q, near)
-                    _state.update {
+                    val directFallback = directSingleHit(offline)
+                    if (directFallback != null) {
+                        _state.update { it.copy(results = emptyList(), status = null, searching = false, offline = false, resultsCollapsed = false) }
+                        selectPlace(directFallback)
+                    } else _state.update {
                         if (offline.isNotEmpty())
                             it.copy(results = shownFromYou(it, offline), selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null, status = null, searching = false, offline = false)
                         else
@@ -3429,7 +3479,11 @@ class MapViewModel @Inject constructor(
                 // Network/Google failure → fall back to the offline OSM index (POIs + address geocode, same
                 // as the straight-offline branch so an address still resolves when the scrape times out).
                 val offline = offlineSearch(q, near)
-                if (offline.isNotEmpty()) {
+                val directErrOffline = directSingleHit(offline)
+                if (directErrOffline != null) {
+                    _state.update { it.copy(results = emptyList(), status = null, searching = false, resultsCollapsed = false) }
+                    selectPlace(directErrOffline)
+                } else if (offline.isNotEmpty()) {
                     _state.update { it.copy(results = shownFromYou(it, offline), selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null, status = null, searching = false) }
                 } else if (isConnectivityError(e)) {
                     // A dead connection: if there's a downloaded area the query just didn't match it, else
@@ -3519,6 +3573,25 @@ class MapViewModel @Inject constructor(
         val areaM = maxOf(app.vela.core.data.OfflineRank.CATEGORY_MAX_M, (viewSpanM ?: 0.0) / 2)
         app.vela.core.data.OfflineRank.within(
             runCatching { offlinePoiStore.search(q, near, extra = archivePlaces(q, near, stream = true)) }.getOrDefault(emptyList()), near, areaM,
+        )
+    }
+
+    /** Single-result search hit that should open directly on the map instead of in the list. */
+    private fun directSingleHit(
+        places: List<Place>,
+        narrowedToView: Boolean = false,
+        openNowFiltered: Boolean = false,
+        hasOtherBranches: Boolean = false,
+    ): Place? {
+        val s = _state.value
+        return app.vela.core.search.SingleResult.directHit(
+            places = places,
+            picking = s.pickingOrigin || s.pickingDest || s.pickingStop,
+            navigating = s.navigating,
+            alongRoute = s.alongRouteDest != null,
+            narrowedToView = narrowedToView,
+            openNowFiltered = openNowFiltered,
+            hasOtherBranches = hasOtherBranches,
         )
     }
 
