@@ -4921,6 +4921,7 @@ class MapViewModel @Inject constructor(
                         ?: d.address ?: sel.address,
                     phone = sel.phone ?: d.phone,
                     website = sel.website ?: d.website,
+                    menuUrl = sel.menuUrl ?: d.menuUrl,
                     statusText = sel.statusText ?: d.statusText,
                     openNow = sel.openNow ?: d.openNow,
                     priceText = sel.priceText ?: d.priceText,
@@ -5000,7 +5001,7 @@ class MapViewModel @Inject constructor(
     }
 
     private var photosJob: Job? = null
-    private var photosFullFid: String? = null
+    private var menuFetchFid: String? = null
 
     /** The Menu tab and Photos tab's Menu chip: walk the gallery for its categories and menu link.
      *  Cancels any in-flight uncategorized RPC batch so tapping Menu right after opening a place
@@ -5008,9 +5009,9 @@ class MapViewModel @Inject constructor(
     fun loadPhotoCategories() {
         val p = _state.value.selected ?: return
         val fid = p.featureId ?: return
-        if (photosFullFid == fid && photosJob?.isActive == true) return
+        if (menuFetchFid == fid && photosJob?.isActive == true) return
         _state.update { it.copy(morePhotosFor = null) }
-        fetchPhotos(p, full = true, force = true)
+        fetchPhotos(p, full = true, force = true, menu = true)
     }
 
     /** "Show photos" tapped ([app.vela.ui.PhotosOnTap]). */
@@ -5019,7 +5020,7 @@ class MapViewModel @Inject constructor(
         fetchPhotos(p, force = true)
     }
 
-    private fun fetchPhotos(p: Place, full: Boolean = app.vela.ui.FullPlaceLoad.on.value, force: Boolean = false) {
+    private fun fetchPhotos(p: Place, full: Boolean = app.vela.ui.FullPlaceLoad.on.value, force: Boolean = false, menu: Boolean = false) {
         // "Load photos" off: never start the gallery scrape (it's the heaviest per-place
         // request); the sheet also hides the photo strip, so no loading flag either.
         if (!app.vela.ui.LoadPhotos.on.value || googleOff()) return
@@ -5042,8 +5043,21 @@ class MapViewModel @Inject constructor(
         _state.update { it.copy(photosNextToken = null) } // never page place B with place A's cursor
         if (photoWorthy) _state.update { if (it.selected?.featureId == fid) it.copy(photosLoading = true) else it }
         photosJob?.cancel()
-        photosFullFid = if (full) fid else null
+        menuFetchFid = if (menu) fid else null
         photosJob = viewModelScope.launch {
+            // The limited web gallery often has no tabs. Request each category directly
+            // and publish it independently while the page looks for the menu link.
+            val menuJobs = if (!menu) emptyList() else listOf(false, true).map { dishes ->
+                launch {
+                    val photos = runCatching { dataSource.menuGallery(fid, dishes) }.getOrDefault(emptyList())
+                    if (photos.isNotEmpty()) _state.update { st ->
+                        val place = st.selected
+                        if (place?.featureId != fid) st else st.copy(
+                            selected = if (dishes) place.copy(dishPhotos = photos) else place.copy(menuPages = photos),
+                        )
+                    }
+                }
+            }
             // FIRST BATCH = ONE REQUEST (2026-09-23): the gallery RPC (hspqX) answers a plain request
             // once it carries Calibration.rpcContext, with each photo's date. The page walk (a whole
             // Google web app) runs only for "More photos" (it adds the Menu tab), or when the RPC
@@ -5179,7 +5193,8 @@ class MapViewModel @Inject constructor(
             // Wait for the date fetch before the final apply so the settled gallery is dated
             // even when the RPC was slower than the walk (partials may have gone out dateless).
             datesJob?.join()
-            if (photosFullFid == fid) photosFullFid = null
+            menuJobs.forEach { it.join() }
+            if (menuFetchFid == fid) menuFetchFid = null
             _state.update { st ->
                 val sel = st.selected
                 if (sel?.featureId == fid) {
@@ -5772,6 +5787,7 @@ class MapViewModel @Inject constructor(
                     address = cur.address ?: twin.address,
                     phone = cur.phone ?: twin.phone,
                     website = cur.website ?: twin.website,
+                    menuUrl = cur.menuUrl ?: twin.menuUrl,
                     hours = cur.hours.ifEmpty { twin.hours },
                 ))
             }

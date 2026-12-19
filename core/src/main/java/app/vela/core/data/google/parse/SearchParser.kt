@@ -250,6 +250,10 @@ object SearchParser {
             placeType = placeTypeOf(field("placeType")),
             countryCode = field("countryCode").str()?.takeIf { it.length == 2 && it.all(Char::isLetter) }?.uppercase(),
             website = field("website").str(),
+            // Field 39 also carries service links. Kind 9 explicitly identifies a menu.
+            menuUrl = if (entry.atPath(listOf(1, 146, 0)).int() == 9) {
+                entry.atPath(listOf(1, 38, 0)).str()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            } else null,
             // Action link (Book/Reserve/Order) — only when there's a real http(s) URL, so a
             // shape change can never render a button that opens garbage.
             actionUrl = field("actionUrl").str()?.takeIf { it.startsWith("http", ignoreCase = true) },

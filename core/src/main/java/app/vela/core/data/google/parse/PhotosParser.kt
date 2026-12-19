@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.intOrNull
 
 /**
  * Parses the `batchexecute` `hspqX` (/MapsPhotoService.ListEntityPhotos) response
@@ -19,14 +20,8 @@ import kotlinx.serialization.json.jsonArray
  * date added 2026-06-20. (The contributor's *name* is NOT in this response — only a
  * date + an upload-source tag — so there's no author here, see [Photo].)
  *
- * IMPORTANT — the full *user-contributed* gallery is **gated behind a Google
- * sign-in**: an anonymous (keyless) session — which is all Vela ever has — gets
- * back only **Street View thumbnails** (`streetviewpixels-pa.googleapis.com`) at
- * the same `[6][0]` leaf, not the `lh*.googleusercontent.com` user photos. So we
- * keep **only `googleusercontent` URLs**; on the anonymous session that's empty,
- * and the caller (best-effort) falls back to the search-response photo preview.
- * (Don't "fix" this by dropping the filter — you'll show non-loading Street View
- * tiles as photos, which was the "placeholders everywhere" regression.)
+ * Limited sessions can return just thumbnails or a short page. Category requests must
+ * echo their filter at [13][0] before we treat any photo as a menu or food photo.
  */
 /** One page of the gallery: the photos, Google's total for the place, and the cursor for the next
  *  page (null on the last). Pages are 10 whatever count the request asks for (measured 2026-09-23). */
@@ -40,31 +35,54 @@ object PhotosParser {
      *  GoogleMapsDataSource). payload[1] is NOT the place's photo total: it read 201 for a 70-review
      *  convenience store and a department store alike (2026-09-25), so nothing reads it. */
     fun parsePage(rawBody: String): PhotoPage {
-        val photos = parse(rawBody)
-        val start = rawBody.indexOf("[[\"wrb.fr\"")
-        val payload = if (start < 0) null else extractArray(rawBody, start)?.let { arr ->
-            runCatching { json.parseToJsonElement(arr).jsonArray }.getOrNull()
-                ?.firstOrNull { el -> (el as? JsonArray)?.getOrNull(0).let { it is JsonPrimitive && it.content == "wrb.fr" } }
-                ?.let { row -> ((row as JsonArray).getOrNull(2) as? JsonPrimitive)?.content }
-                ?.let { runCatching { json.parseToJsonElement(it).jsonArray }.getOrNull() }
-        }
-        val next = (payload?.getOrNull(5) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && photos.isNotEmpty() }
+        val payload = payload(rawBody) ?: return PhotoPage(emptyList(), null)
+        val photos = photos(payload, false)
+        val next = (payload.getOrNull(5) as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { it.isNotBlank() && photos.isNotEmpty() }
         return PhotoPage(photos, next)
     }
 
-    fun parse(rawBody: String): List<Photo> {
+    private fun category(dishes: Boolean) = if (dishes) "CgIYIA" else "CgIYIQ"
+
+    /** ListEntityPhotos field 16 holds gallery options. Preserve all other calibrated fields. */
+    internal fun menuRequest(inner: String, dishes: Boolean): String {
+        val root = json.parseToJsonElement(inner).jsonArray.toMutableList()
+        val options = root[15].jsonArray.toMutableList()
+        options[0] = JsonArray(listOf(JsonPrimitive(category(dishes))))
+        root[15] = JsonArray(options)
+        return JsonArray(root).toString()
+    }
+
+    internal fun parseMenu(rawBody: String, dishes: Boolean): List<Photo> {
+        val result = payload(rawBody) ?: return emptyList()
+        val echo = result.getOrNull(13) as? JsonArray
+        if ((echo?.firstOrNull() as? JsonPrimitive)?.content?.trimEnd('=') != category(dishes)) return emptyList()
+        return photos(result, dishes)
+    }
+
+    fun parse(rawBody: String): List<Photo> = payload(rawBody)?.let { photos(it, false) }.orEmpty()
+
+    private fun payload(rawBody: String): JsonArray? {
         val start = rawBody.indexOf("[[\"wrb.fr\"")
-        if (start < 0) return emptyList()
-        val arrStr = extractArray(rawBody, start) ?: return emptyList()
-        val outer = runCatching { json.parseToJsonElement(arrStr).jsonArray }.getOrNull() ?: return emptyList()
+        if (start < 0) return null
+        val arrStr = extractArray(rawBody, start) ?: return null
+        val outer = runCatching { json.parseToJsonElement(arrStr).jsonArray }.getOrNull() ?: return null
         val row = outer.firstOrNull { el ->
             (el as? JsonArray)?.getOrNull(0).let { it is JsonPrimitive && it.content == "wrb.fr" }
-        } as? JsonArray ?: return emptyList()
-        val payloadStr = (row.getOrNull(2) as? JsonPrimitive)?.content ?: return emptyList()
-        val payload = runCatching { json.parseToJsonElement(payloadStr).jsonArray }.getOrNull() ?: return emptyList()
+        } as? JsonArray ?: return null
+        val payloadStr = (row.getOrNull(2) as? JsonPrimitive)?.content ?: return null
+        return runCatching { json.parseToJsonElement(payloadStr).jsonArray }.getOrNull()
+    }
+
+    private fun photos(payload: JsonArray, visitorsOnly: Boolean): List<Photo> {
         val photos = payload.getOrNull(0) as? JsonArray ?: return emptyList()
         return photos.mapNotNull { entry ->
             val e = entry as? JsonArray ?: return@mapNotNull null
+            if (visitorsOnly) {
+                val contributor = (e.getOrNull(21) as? JsonArray)?.getOrNull(6) as? JsonArray
+                // 1 is the business, 2 a visitor. Omit unknown sources from Highlights.
+                if ((contributor?.firstOrNull() as? JsonPrimitive)?.intOrNull != 2) return@mapNotNull null
+            }
             val url = ((e.getOrNull(6) as? JsonArray)?.getOrNull(0) as? JsonPrimitive)?.content
                 ?.takeIf { it.startsWith("http") && it.contains("googleusercontent") }
                 ?.replace(SIZE_SUFFIX, "=w1024-h768") ?: return@mapNotNull null
