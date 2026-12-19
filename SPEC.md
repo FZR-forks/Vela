@@ -1058,7 +1058,9 @@ the page fills it after load, and a small stub sits beside it.
   Menu runs `loadPhotoCategories` on demand (canceling any uncategorized RPC batch in flight),
   prioritizes Google's Menu gallery tab first (including localized non-ASCII tab names), streams
   categorized Menu photos into the gallery immediately, and surfaces the restaurant's external Menu
-  link (`Place.menuUrl`) above the photo grid.
+  link (`Place.menuUrl`) above the photo grid. Only a menu action supplies this link. Menu photos
+  take priority at the gallery size limit. Reopening Menu after a tabless response can retry
+  the gallery lookup.
 - Photos tab: a grid filtered by Google's photo categories. With none yet, a food place offers
   a Menu chip (`loadPhotoCategories`, the full walk, once per place).
 - Business posts from `paths.updates` land in `Place.updates` with no extra request. Overview

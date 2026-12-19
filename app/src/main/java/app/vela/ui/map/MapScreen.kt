@@ -2055,8 +2055,7 @@ fun MapScreen(
                     app.vela.ui.GoogleFree.on.value ||
                     state.lowData ||
                     state.selected?.featureId?.contains(":") != true ||
-                    state.selected?.photoCategories?.any { it != null } == true ||
-                    state.photoWalkedFor == state.selected?.featureId
+                    state.selected?.photoCategories?.any { it != null } == true
                 ) null else vm::loadPhotoCategories,
                 detailsLoading = state.loadingDetails,
                 placesHere = state.placesHere,

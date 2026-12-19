@@ -281,8 +281,17 @@ class WebPhotoFetcher @Inject constructor(
               // <a> to the restaurant's own site) - clicking that would navigate the WebView off Maps and
               // kill the scrape. (The Kotlin side also blocks off-google navigations as a belt-and-braces.)
               function tabEls(){ return [].slice.call(document.querySelectorAll('[role="tab"]')); }
-              function clickTab(name){ var ts=tabEls(); for(var i=0;i<ts.length;i++){ if((((ts[i].getAttribute('aria-label')||ts[i].textContent)||'').trim())===name){ try{ ts[i].click(); }catch(e){} return; } } }
-              function tabSelected(name){ var ts=tabEls(); for(var i=0;i<ts.length;i++){ var t=(((ts[i].getAttribute('aria-label')||ts[i].textContent)||'').trim()); if(t===name) return ts[i].getAttribute('aria-selected')==='true'; } return false; }
+              // Google can announce a count in aria-label while displaying a plain category.
+              // Use the same normalized name for discovery, activation and selection.
+              function tabName(el){
+                var visible=(el.textContent||'').trim();
+                var label=(el.getAttribute('aria-label')||'').trim();
+                var name=CATRE.test(visible) ? visible : label||visible;
+                return name.replace(/\s*\(?[\d,.]+\)?$/,'').trim();
+              }
+              function tabFor(name){ return tabEls().find(function(el){ return tabName(el)===name; }); }
+              function clickTab(name){ var el=tabFor(name); if(el) el.click(); }
+              function tabSelected(name){ var el=tabFor(name); return !!el && el.getAttribute('aria-selected')==='true'; }
               // One-shot: after the gallery opens, its own tiles carry "Photo 2 of 45"-style labels that
               // match /photos?/ - re-firing this would click INTO a photo lightbox and break the tab walk.
               function clickPhotos(){ if(opened) return; var bs=[].slice.call(document.querySelectorAll('button,a')); for(var i=0;i<bs.length;i++){ var l=((bs[i].getAttribute('aria-label')||'')+' '+(bs[i].textContent||'')).toLowerCase(); if((/(^|\s)photos?(\s|${'$'})|see (all )?photos|all photos/.test(l)) && !/street ?view|review|profile|video/.test(l)){ try{ bs[i].click(); }catch(e){} opened=true; openedAt=tries; return; } } }
@@ -290,8 +299,16 @@ class WebPhotoFetcher @Inject constructor(
               // A real category tab is a clean name ("Menu", "Menú", "Speisekarte & Getränke",
               // "Food & drink", "By owner") - exclude photo captions ("Menu · Photo 1 of 12") via
               // the no-dot/no-digit test, and sort Menu tabs first so the Menu tab fills right away.
-              function tabsNow(){ var out=[]; tabEls().forEach(function(e){ var t=((e.getAttribute('aria-label')||e.textContent)||'').trim(); if(t && t.length<32 && CATRE.test(t) && !/[·•\d]/.test(t) && out.indexOf(t)<0) out.push(t); }); out.sort(function(a,b){ return (MENURE.test(b)?1:0)-(MENURE.test(a)?1:0); }); return out; }
-              function lines(){ var out=[]; for(var k in acc) out.push((acc[k].c||'')+'\t'+acc[k].u); return out.slice(0,CAP).join("\n"); }
+              function tabsNow(){ var out=[]; tabEls().forEach(function(e){ var t=tabName(e); if(t && t.length<32 && CATRE.test(t) && !/[·•\d]/.test(t) && out.indexOf(t)<0) out.push(t); }); out.sort(function(a,b){ return (MENURE.test(b)?1:0)-(MENURE.test(a)?1:0); }); return out; }
+              function lines(){
+                // The overview can already fill CAP before the Menu grid appears.
+                var menu=[], rest=[];
+                for(var k in acc){
+                  var item=acc[k], category=item.c||'';
+                  (MENURE.test(category) ? menu : rest).push(category+'\t'+item.u);
+                }
+                return menu.concat(rest).slice(0,CAP).join("\n");
+              }
               function finish(){ try{ VelaBridge.onInfo(ID, JSON.stringify({tabs:cats.length, opened:opened?1:0, openedAt:openedAt, rescued:rescued, ticks:tries})); }catch(e){} try{ VelaBridge.onResult(ID, lines()); }catch(e){ try{ VelaBridge.onResult(ID,''); }catch(e2){} } }
               var histSent=0, menuUrlSent=0;
               function findMenuUrl(){
@@ -303,7 +320,7 @@ class WebPhotoFetcher @Inject constructor(
                     for(var i=0;i<ls.length;i++){
                       var lbl=((ls[i].getAttribute('aria-label')||'')+' '+(ls[i].textContent||'')).trim();
                       var href=ls[i].getAttribute('href')||'';
-                      if(MENURE.test(lbl) && !/^https?:\/\/([^\/]*\.)?google\./i.test(href)){ a=ls[i]; break; }
+                      if(MENURE.test(lbl) && ls[i].getAttribute("data-item-id")!=="authority" && !/^https?:\/\/([^\/]*\.)?google\./i.test(href)){ a=ls[i]; break; }
                     }
                   }
                   if(a && a.href){ menuUrlSent=1; VelaBridge.onMenuUrl(ID, a.href); }
@@ -411,7 +428,7 @@ class WebPhotoFetcher @Inject constructor(
                   // sweep was tagging page chrome + the previous grid's leftover tiles with the category
                   // (the "Menu tab full of non-menu pics" report, 2026-07-10). Menu tabs get a LONGER
                   // scroll dwell so a long menu is walked to the end, not sampled.
-                  else { if(sub===0){ pre=snap(); clickTab(cats[ci]); } scroll(); if(sub>=2 && tabSelected(cats[ci])) collect(cats[ci], pre); sub++; var dwell=MENURE.test(cats[ci])?14:6; if(sub>=dwell){ ci++; sub=0; } }
+                  else { if(sub===0){ pre=snap(); clickTab(cats[ci]); } if(sub>=1 && tabSelected(cats[ci])) { collect(cats[ci], pre); scroll(); } sub++; var dwell=MENURE.test(cats[ci])?14:6; if(sub>=dwell){ ci++; sub=0; } }
                 }
                 else {
                   // Late-tab rescue: tabs that appeared AFTER phase 0 gave up would silently be
