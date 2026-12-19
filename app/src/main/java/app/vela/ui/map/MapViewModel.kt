@@ -226,8 +226,6 @@ data class MapUiState(
     val reviewsAwaitingTapFor: String? = null,
     /** The user asked for live traffic on this trip ([app.vela.ui.RouteTrafficOnTap]). */
     val routeTrafficRequested: Boolean = false,
-    /** Feature id whose gallery was already walked for categories from the Photos tab. */
-    val photoWalkedFor: String? = null,
     /** Feature id whose photos wait for a "Show photos" tap ([app.vela.ui.PhotosOnTap]). */
     val photosAwaitingTapFor: String? = null,
     /** Next page of the native review feed, when Google said there is one: "More reviews". */
@@ -5011,7 +5009,7 @@ class MapViewModel @Inject constructor(
         val p = _state.value.selected ?: return
         val fid = p.featureId ?: return
         if (photosFullFid == fid && photosJob?.isActive == true) return
-        _state.update { it.copy(morePhotosFor = null, photoWalkedFor = fid) }
+        _state.update { it.copy(morePhotosFor = null) }
         fetchPhotos(p, full = true, force = true)
     }
 
