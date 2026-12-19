@@ -908,9 +908,10 @@ rows; the data row is `["wrb.fr","<id>","<payload JSON string>",...]`.
 | Payload | `[0]` photos, `[5]` next cursor. `[1]` is not the photo total and is not read | `[1]` next-page token, `[2]` reviews, `[5]` true at the end of the list |
 | Entry | URL `[6][0]` (`googleusercontent` only, resized to `=w1024-h768`), date `[21][6][8]` = `[year, month, day, hour]` | under `[i][0]`: author `[1][4][5][0]`, avatar `[1][4][5][1]`, relative time `[1][6]`, stars `[2][0][0]`, text `[2][15][0][0]`, photos `[2][2][k][1][6][0]` |
 
-The photo RPC tags no category, so food places show a Menu tab right after Overview that triggers
-the page walk lazily when opened (`MenuPhotos.shouldShowMenuTab`, `MenuPhotos.mergeCategorized`),
-streaming Menu photos first and lifting the overview's external Menu link (`Place.menuUrl`).
+Opening Menu requests the Menu and Food & drink galleries directly via ListEntityPhotos.
+The category goes in the request at [15][0][0]. The response must echo it at [13][0].
+Menu pages retain all sources. Highlights keeps visitor uploads ([21][6][0] equals 2).
+The page walk also checks for a menu link and supplies any additional menu photos.
 
 The feed stays off. Google limits a new anonymous session to five reviews with no paging. A
 full session answers a native request with an empty list and `[6] = [true]`: it requires the
@@ -1056,11 +1057,9 @@ the page fills it after load, and a small stub sits beside it.
 - Menu tab: shown right after Overview on food and drink places (matching Google Maps) whenever
   menu photos or a menu link are present, or when categories can load on tap (`MenuPhotos`). Tapping
   Menu runs `loadPhotoCategories` on demand (canceling any uncategorized RPC batch in flight),
-  prioritizes Google's Menu gallery tab first (including localized non-ASCII tab names), streams
-  categorized Menu photos into the gallery immediately, and surfaces the restaurant's external Menu
-  link (`Place.menuUrl`) above the photo grid. Only a menu action supplies this link. Menu photos
-  take priority at the gallery size limit. Reopening Menu after a tabless response can retry
-  the gallery lookup.
+  shows menu photos in a horizontal strip, then the explicit menu link if available,
+  then visitor photos in the two-column Highlights section. Each section opens its own
+  full-screen viewer. The general website, booking and ordering links stay separate.
 - Photos tab: a grid filtered by Google's photo categories. With none yet, a food place offers
   a Menu chip (`loadPhotoCategories`, the full walk, once per place).
 - Business posts from `paths.updates` land in `Place.updates` with no extra request. Overview

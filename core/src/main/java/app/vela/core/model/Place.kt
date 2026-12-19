@@ -34,6 +34,8 @@ data class Place(
     val countryCode: String? = null,
     val phone: String? = null,
     val website: String? = null,
+    val menuPages: List<Photo> = emptyList(),
+    val dishPhotos: List<Photo> = emptyList(),
     val menuUrl: String? = null,      // restaurant's menu page link scraped from the place overview
     val actionLabel: String? = null,  // Google's action button text ("Book online", "Reserve a table", "Order online")
     val actionUrl: String? = null,    // the link that button opens
@@ -163,10 +165,11 @@ data class PlaceDetails(
     /** The place's category and a closure Google marked: a map label's first reply may lack both. */
     val category: String? = null,
     val temporarilyClosed: Boolean = false,
+    val menuUrl: String? = null,
 ) {
     val isEmpty: Boolean get() = popularTimes == null && editorialSummary == null && ownerDescription == null &&
         rating == null && reviewCount == null && hours.isEmpty() && address == null && phone == null &&
-        website == null && statusText == null && openNow == null && priceText == null && priceLevel == null &&
+        website == null && menuUrl == null && statusText == null && openNow == null && priceText == null && priceLevel == null &&
         about.isEmpty() && featuredReview == null && updates.isEmpty() && svPanoId == null &&
         category == null && !temporarilyClosed
 }
