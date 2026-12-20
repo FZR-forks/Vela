@@ -126,7 +126,13 @@ data class SimilarPlace(
  *  "By owner"; null = uncategorized/All). The contributor's *name* isn't in the keyless
  *  gallery (only a date + source), so there's no author field here. */
 @Serializable
-data class Photo(val url: String, val postedText: String? = null, val category: String? = null)
+data class Photo(
+    val url: String,
+    val postedText: String? = null,
+    val category: String? = null,
+    val dishName: String? = null,
+    val popular: Boolean = false,
+)
 
 /** Google's "popular times": a typical-busyness histogram per day of the week. */
 @Serializable
@@ -166,10 +172,11 @@ data class PlaceDetails(
     val category: String? = null,
     val temporarilyClosed: Boolean = false,
     val menuUrl: String? = null,
+    val dishPhotos: List<Photo> = emptyList(),
 ) {
     val isEmpty: Boolean get() = popularTimes == null && editorialSummary == null && ownerDescription == null &&
         rating == null && reviewCount == null && hours.isEmpty() && address == null && phone == null &&
-        website == null && menuUrl == null && statusText == null && openNow == null && priceText == null && priceLevel == null &&
+        website == null && menuUrl == null && dishPhotos.isEmpty() && statusText == null && openNow == null && priceText == null && priceLevel == null &&
         about.isEmpty() && featuredReview == null && updates.isEmpty() && svPanoId == null &&
         category == null && !temporarilyClosed
 }

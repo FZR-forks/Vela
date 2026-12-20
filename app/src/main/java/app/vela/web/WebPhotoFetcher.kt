@@ -39,6 +39,8 @@ class WebPhotoFetcher @Inject constructor(
     private val hists = ConcurrentHashMap<String, (List<Int>) -> Unit>()
     private val infos = ConcurrentHashMap<String, String>()
     private val dateCbs = ConcurrentHashMap<String, (List<Pair<String, String>>) -> Unit>()
+    private val menuDetails = ConcurrentHashMap<String, (String) -> Unit>()
+    private val dishCache = ConcurrentHashMap<String, List<Photo>>()
     private val menuUrlCbs = ConcurrentHashMap<String, (String) -> Unit>()
     // featureId -> (image id -> date text) mined from the place page, so cache-hits keep dates.
     private val dateCache = ConcurrentHashMap<String, List<Pair<String, String>>>()
@@ -92,6 +94,11 @@ class WebPhotoFetcher @Inject constructor(
                 }
             }.getOrNull().orEmpty()
             if (pairs.isNotEmpty()) dateCbs[id]?.invoke(pairs)
+        }
+
+        @JavascriptInterface
+        fun onMenuDetails(id: String, raw: String) {
+            if (raw.length <= 256_000) menuDetails[id]?.invoke(raw)
         }
 
         // The place overview's Menu action link (e.g. a[data-item-id="menu"]), if the restaurant
@@ -162,11 +169,13 @@ class WebPhotoFetcher @Inject constructor(
         onHistogram: ((List<Int>) -> Unit)? = null,
         onPhotoDates: ((List<Pair<String, String>>) -> Unit)? = null,
         onMenuUrl: ((String) -> Unit)? = null,
+        onDishes: ((List<Photo>) -> Unit)? = null,
     ): List<Photo> {
         val cid = cidOf(featureId) ?: return emptyList()
         synchronized(cache) { cache[featureId] }?.let { cached ->
             if (onHistogram != null) histCache[featureId]?.let(onHistogram) // cached walk = cached histogram
             if (onPhotoDates != null) dateCache[featureId]?.let(onPhotoDates)
+            if (onDishes != null) dishCache[featureId]?.let(onDishes)
             if (onMenuUrl != null) menuUrlCache[featureId]?.let(onMenuUrl)
             // A CATEGORIZED gallery is served from cache forever (it can't get better). A
             // TAB-LESS one gets ONE fresh walk per session: one flaky fetch used to poison the
@@ -186,6 +195,15 @@ class WebPhotoFetcher @Inject constructor(
                     hists[id] = { counts -> histCache[featureId] = counts; onHistogram?.invoke(counts) }
                     dateCbs[id] = { pairs -> dateCache[featureId] = pairs; onPhotoDates?.invoke(pairs) }
                     menuUrlCbs[id] = { url -> menuUrlCache[featureId] = url; onMenuUrl?.invoke(url) }
+                    menuDetails[id] = detail@{ raw ->
+                        val (url, dishes) = app.vela.core.data.google.parse.SearchParser.embeddedMenu(raw, featureId)
+                            ?: return@detail
+                        if (url != null) menuUrlCbs[id]?.invoke(url)
+                        if (dishes.isNotEmpty()) {
+                            dishCache[featureId] = dishes
+                            onDishes?.invoke(dishes)
+                        }
+                    }
                     // Blank the PREVIOUS place's DOM before navigating: on a slow load the MAX_LOAD
                     // cap can inject the scraper before the new page commits, and against an empty
                     // DOM that yields an empty result (safe) instead of the previous place's photos
@@ -198,6 +216,7 @@ class WebPhotoFetcher @Inject constructor(
                 partials.remove(reqId)
                 hists.remove(reqId)
                 dateCbs.remove(reqId)
+                menuDetails.remove(reqId)
                 menuUrlCbs.remove(reqId)
                 injected.remove(reqId)
                 caps.remove(reqId)
@@ -320,7 +339,7 @@ class WebPhotoFetcher @Inject constructor(
                     for(var i=0;i<ls.length;i++){
                       var lbl=((ls[i].getAttribute('aria-label')||'')+' '+(ls[i].textContent||'')).trim();
                       var href=ls[i].getAttribute('href')||'';
-                      if(MENURE.test(lbl) && ls[i].getAttribute("data-item-id")!=="authority" && !/^https?:\/\/([^\/]*\.)?google\./i.test(href)){ a=ls[i]; break; }
+                      if((MENURE.test(lbl) || /^(open|view) menu\b/i.test(lbl)) && ls[i].getAttribute("data-item-id")!=="authority" && !/^https?:\/\/([^\/]*\.)?google\./i.test(href)){ a=ls[i]; break; }
                     }
                   }
                   if(a && a.href){ menuUrlSent=1; VelaBridge.onMenuUrl(ID, a.href); }
@@ -391,11 +410,19 @@ class WebPhotoFetcher @Inject constructor(
                     else if(typeof n==='string' && n.length>2000){
                       bigStr++;
                       if(n.indexOf(' ago')>=0) withAgo++;
-                      if(n.indexOf('googleusercontent')>=0 || n.indexOf('lh3.')>=0){
+                      if(n.indexOf('googleusercontent')>=0 || n.indexOf('lh3.')>=0 || n.indexOf('https:')>=0){
                         withImg++;
                         var t=n; if(t.indexOf(")]}'")===0) t=t.substring(4);
                         var k=t.indexOf('['); if(k>=0 && k<8){
-                          try{ var parsed=JSON.parse(t.substring(k)); blobs++; walk(parsed,0); }catch(e3){}
+                          try{
+                            var parsed=JSON.parse(t.substring(k)); blobs++; walk(parsed,0);
+                            var place=parsed[6];
+                            if(isArr(place) && typeof place[10]==='string' && (place[38] || place[75] || place[120])){
+                              var menu=[];
+                              [10,38,75,120,146].forEach(function(i){menu[i]=place[i];});
+                              VelaBridge.onMenuDetails(ID,JSON.stringify(menu));
+                            }
+                          }catch(e3){}
                         }
                       }
                     }

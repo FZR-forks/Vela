@@ -66,6 +66,7 @@ object PopularTimesParser {
             phone = matched?.phone,
             website = matched?.website,
             menuUrl = matched?.menuUrl,
+            dishPhotos = matched?.dishPhotos.orEmpty(),
             statusText = matched?.statusText,
             openNow = matched?.openNow,
             priceText = matched?.priceText,
