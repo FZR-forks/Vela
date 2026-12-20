@@ -61,6 +61,33 @@ class MenuGalleryTest {
     }
 
     @Test
+    fun keepsNamesOnTheirOwnPhotosAndIgnoresOtherVenues() {
+        val node = MutableList<JsonElement>(147) { JsonNull }
+        node[10] = JsonPrimitive("0x1:0x2")
+        node[75] = Json.parseToJsonElement("""[[[null,null,null,null,null,["View menu",[null,null,["https://example.org/dishes"]]]]]]""")
+        val dish = MutableList<JsonElement>(24) { JsonNull }
+        dish[4] = JsonPrimitive("Margherita")
+        dish[6] = Json.parseToJsonElement("""[[null,null,null,null,null,null,["https://lh3.googleusercontent.com/page=w400"]]]""")
+        dish[23] = Json.parseToJsonElement("[[1]]")
+        node[120] = Json.parseToJsonElement("[null,null,null,null,[[1,[${JsonArray(dish)}]]]]")
+        val raw = JsonArray(node).toString()
+        assertEquals(null, SearchParser.embeddedMenu(raw, "0x1:0x3"))
+        val (url, dishes) = requireNotNull(SearchParser.embeddedMenu(raw, "0x1:0x2"))
+        assertEquals("https://example.org/dishes", url)
+        val photo = dishes.single()
+        assertTrue(photo.popular)
+        assertEquals("Margherita", photo.dishName)
+        val other = app.vela.core.model.Photo("https://lh3.googleusercontent.com/other")
+        val duplicate = app.vela.core.model.Photo("https://lh3.googleusercontent.com/page=w200")
+        for (incomingFirst in listOf(true, false)) {
+            val gallery = listOf(other, duplicate)
+            val merged = if (incomingFirst) app.vela.core.data.MenuPhotos.mergeDishes(dishes, gallery)
+                else app.vela.core.data.MenuPhotos.mergeDishes(gallery, dishes)
+            assertEquals(listOf(photo, other), merged)
+        }
+    }
+
+    @Test
     fun rejectsUnfilteredOrWrongCategory() {
         assertTrue(PhotosParser.parseMenu(response("CgIgAQ=="), false).isEmpty())
         assertTrue(PhotosParser.parseMenu(response("CgIYIQ=="), true).isEmpty())

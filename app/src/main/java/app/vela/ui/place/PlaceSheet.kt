@@ -4275,18 +4275,30 @@ private fun MenuTab(place: Place, menuIndices: List<Int>, loading: Boolean, ink:
         }
     }
     viewer?.let { (photos, start) ->
-        PhotoGallery(photos.map { it.url }, photos.map { it.postedText }, start) { viewer = null }
+        PhotoGallery(photos.map { it.url }, photos.map { it.dishName ?: it.postedText }, start) { viewer = null }
     }
 }
 
 @Composable
 private fun MenuTile(photo: Photo, index: Int, modifier: Modifier, dim: Color, open: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
-    PlacePhoto(
-        url = photo.url,
-        contentDescription = stringResource(R.string.place_photo_number, index + 1),
-        modifier = modifier.clip(shape).background(dim.copy(alpha = 0.15f)).dpadHighlight(shape).clickable(onClick = open),
-    )
+    Box(modifier.clip(shape).background(dim.copy(alpha = 0.15f)).dpadHighlight(shape).clickable(onClick = open)) {
+        PlacePhoto(
+            url = photo.url,
+            contentDescription = if (photo.dishName == null) stringResource(R.string.place_photo_number, index + 1) else null,
+            modifier = Modifier.fillMaxSize(),
+        )
+        val badge = Modifier.padding(10.dp).background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+        if (photo.popular) {
+            Text(stringResource(R.string.place_dish_popular), modifier = Modifier.align(Alignment.TopStart).then(badge),
+                style = MaterialTheme.typography.labelMedium, color = Color.White)
+        }
+        photo.dishName?.let { name ->
+            Text(name, modifier = Modifier.align(Alignment.BottomStart).then(badge), color = Color.White,
+                style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** A header action: an 18dp icon in a fixed 36dp gray circle. A plain clickable Box, NOT an M3
@@ -4516,7 +4528,7 @@ private fun PlaceTabs(
     val selected = tabs.indexOf(selectedKey).takeIf { it >= 0 } ?: 0
     // Tapping a food place's Menu tab triggers the gallery category walk on demand.
     LaunchedEffect(place.id, tabs[selected]) {
-        if (tabs[selected] == "Menu" && place.menuPages.isEmpty() && place.dishPhotos.isEmpty() && onPhotoCategories != null) {
+        if (tabs[selected] == "Menu" && place.menuPages.isEmpty() && onPhotoCategories != null) {
             onPhotoCategories()
         }
     }

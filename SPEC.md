@@ -912,6 +912,9 @@ Opening Menu requests the Menu and Food & drink galleries directly via ListEntit
 The category goes in the request at [15][0][0]. The response must echo it at [13][0].
 Menu pages retain all sources. Highlights keeps visitor uploads ([21][6][0] equals 2).
 The page walk also checks for a menu link and supplies any additional menu photos.
+Search and matching place previews can supply named dishes from the type-1 highlight group
+at [120][4]. A dish label stays with its own image. A type-1 tag at [23] adds Popular.
+The link comes only from an explicit menu action or a menu-kind URL, never a generic website.
 
 The feed stays off. Google limits a new anonymous session to five reviews with no paging. A
 full session answers a native request with an empty list and `[6] = [true]`: it requires the

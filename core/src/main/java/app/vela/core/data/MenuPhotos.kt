@@ -13,6 +13,10 @@ import app.vela.core.model.Photo
  * and posted dates intact.
  */
 object MenuPhotos {
+    /** Either the place details or the gallery can arrive first. Keep the labeled version. */
+    fun mergeDishes(existing: List<Photo>, incoming: List<Photo>): List<Photo> =
+        (existing + incoming).sortedBy { it.dishName == null }.distinctBy { it.url.substringBefore('=') }
+
     data class MergedGallery(
         val urls: List<String>,
         val dates: List<String?>,

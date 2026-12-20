@@ -4922,6 +4922,7 @@ class MapViewModel @Inject constructor(
                     phone = sel.phone ?: d.phone,
                     website = sel.website ?: d.website,
                     menuUrl = sel.menuUrl ?: d.menuUrl,
+                    dishPhotos = app.vela.core.data.MenuPhotos.mergeDishes(sel.dishPhotos, d.dishPhotos),
                     statusText = sel.statusText ?: d.statusText,
                     openNow = sel.openNow ?: d.openNow,
                     priceText = sel.priceText ?: d.priceText,
@@ -5053,7 +5054,9 @@ class MapViewModel @Inject constructor(
                     if (photos.isNotEmpty()) _state.update { st ->
                         val place = st.selected
                         if (place?.featureId != fid) st else st.copy(
-                            selected = if (dishes) place.copy(dishPhotos = photos) else place.copy(menuPages = photos),
+                            selected = if (dishes) {
+                                place.copy(dishPhotos = app.vela.core.data.MenuPhotos.mergeDishes(place.dishPhotos, photos))
+                            } else place.copy(menuPages = photos),
                         )
                     }
                 }
@@ -5162,6 +5165,13 @@ class MapViewModel @Inject constructor(
                     _state.update { st ->
                         val sel = st.selected
                         if (sel?.featureId == fid) st.copy(selected = sel.copy(ratingHistogram = counts)) else st
+                    }
+                }, onDishes = { dishes ->
+                    _state.update { st ->
+                        val sel = st.selected
+                        if (sel?.featureId != fid) st else st.copy(selected = sel.copy(
+                            dishPhotos = app.vela.core.data.MenuPhotos.mergeDishes(sel.dishPhotos, dishes),
+                        ))
                     }
                 }, onMenuUrl = { url ->
                     _state.update { st ->
@@ -5788,6 +5798,7 @@ class MapViewModel @Inject constructor(
                     phone = cur.phone ?: twin.phone,
                     website = cur.website ?: twin.website,
                     menuUrl = cur.menuUrl ?: twin.menuUrl,
+                    dishPhotos = app.vela.core.data.MenuPhotos.mergeDishes(cur.dishPhotos, twin.dishPhotos),
                     hours = cur.hours.ifEmpty { twin.hours },
                 ))
             }
