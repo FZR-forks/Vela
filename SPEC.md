@@ -908,13 +908,17 @@ rows; the data row is `["wrb.fr","<id>","<payload JSON string>",...]`.
 | Payload | `[0]` photos, `[5]` next cursor. `[1]` is not the photo total and is not read | `[1]` next-page token, `[2]` reviews, `[5]` true at the end of the list |
 | Entry | URL `[6][0]` (`googleusercontent` only, resized to `=w1024-h768`), date `[21][6][8]` = `[year, month, day, hour]` | under `[i][0]`: author `[1][4][5][0]`, avatar `[1][4][5][1]`, relative time `[1][6]`, stars `[2][0][0]`, text `[2][15][0][0]`, photos `[2][2][k][1][6][0]` |
 
-Opening Menu requests the Menu and Food & drink galleries directly via ListEntityPhotos.
-The category goes in the request at [15][0][0]. The response must echo it at [13][0].
-Menu pages retain all sources. Highlights keeps visitor uploads ([21][6][0] equals 2).
-The page walk also checks for a menu link and supplies any additional menu photos.
-Search and matching place previews can supply named dishes from the type-1 highlight group
-at [120][4]. A dish label stays with its own image. A type-1 tag at [23] adds Popular.
-The link comes only from an explicit menu action or a menu-kind URL, never a generic website.
+Opening Menu requests the Menu and Food & drink galleries directly via ListEntityPhotos
+(`CgIYIQ` and `CgIYIA` at `[15][0][0]`, echoed at `[13][0]`; Menu pages retain all sources,
+Highlights keeps visitor uploads where `[21][6][0]` equals 2) in parallel with `WebMenuFetcher`,
+which loads the place's public desktop Google Search Knowledge Panel (`?ludocid=<cid>&hl=en`),
+verifies the panel's `[data-fid]` / CID against the selected place, reads any explicit `Menu:`
+link (resolving Google's `/goto` redirect wrapper), opens the Menu overlay, and extracts named
+and Popular dish highlights, menu scan photos, provider attribution, and full structured menu
+sections (titles, subtitles, item names, descriptions, prices, and dish thumbnails).
+Search and matching place previews can also supply named dishes from the type-1 highlight group
+at `[120][4]` (tag type 1 at `[23]` adds Popular) and explicit menu links (never a generic
+website).
 
 The feed stays off. Google limits a new anonymous session to five reviews with no paging. A
 full session answers a native request with an empty list and `[6] = [true]`: it requires the
@@ -933,6 +937,7 @@ and its parser.
 | `WebPhotoFetcher` (`photos`) | `/maps?hl=en` to warm, then `/maps?cid=<cid>&hl=en&gl=us`, 1200x3200 px | 55 s |
 | `WebPopularTimesFetcher` (`popular`) | `google.com/?hl=en&gl=us`, then `sessionWarmUrl`, then a same-origin `fetch` of the details search URL | 22 s |
 | `WebDirectionsFetcher` (`directions`) | `/maps/dir/<o>/<d>/data=!4m2!4m1!3e3?hl=<lang>&gl=us` | 20 s |
+| `WebMenuFetcher` (`menu`) | `google.com/search?q=<name>+<locality>+menu&ludocid=<cid>&hl=en`, 1280x2400 px | 18 s |
 | `WebStopDeparturesFetcher` (`stops`) | `/maps?cid=<cid>&hl=en&gl=us` | 20 s |
 | `WebCidResolver` | a `?cid=` link's page (`cidPageUrl`), read for the place it opens | see `WebCidResolver` |
 

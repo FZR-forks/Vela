@@ -229,6 +229,8 @@ data class MapUiState(
     val reviewsMoreLoading: Boolean = false,
     val reviewsFound: Int = 0, // live count streamed by the scrape while reviewsLoading (progress, not final)
     val photosLoading: Boolean = false, // the lazy WebView gallery scrape is in flight (more photos coming)
+    /** Feature id whose Menu tab fetch (menu photos, highlights, link, structured sections) is in flight. */
+    val menuLoadingFor: String? = null,
     /** Feature id whose photo strip holds only the FIRST BATCH: the sheet offers "More photos". */
     val morePhotosFor: String? = null,
     /** Cursor for the next native gallery page ("More photos" = one request of 50; a limited session gets 10). */
@@ -522,6 +524,7 @@ class MapViewModel @Inject constructor(
     private val diag: app.vela.core.diag.DiagLog,
     private val diagExporter: app.vela.diag.DiagExporter,
     private val webPopularTimes: app.vela.web.WebPopularTimesFetcher,
+    private val webMenu: app.vela.web.WebMenuFetcher,
     private val cidResolver: app.vela.web.WebCidResolver,
     private val tripStore: app.vela.replay.TripStore,
     private val regionCatalog: app.vela.offline.RegionCatalog,
@@ -4918,17 +4921,77 @@ class MapViewModel @Inject constructor(
     }
 
     private var photosJob: Job? = null
+    private var menuJob: Job? = null
     private var menuFetchFid: String? = null
+    private val menuFetchedFids = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    /** The Menu tab and Photos tab's Menu chip: walk the gallery for its categories and menu link.
-     *  Cancels any in-flight uncategorized RPC batch so tapping Menu right after opening a place
-     *  never drops the request. */
+    /** The Menu tab and Photos tab's Menu chip: fetch menu pages + visitor food photos via
+     *  `hspqX` in parallel with the full menu panel (explicit Menu link, named/Popular dish
+     *  highlights, menu scans, provider attribution, and structured menu sections). */
     fun loadPhotoCategories() {
         val p = _state.value.selected ?: return
-        val fid = p.featureId ?: return
-        if (menuFetchFid == fid && photosJob?.isActive == true) return
-        _state.update { it.copy(morePhotosFor = null) }
-        fetchPhotos(p, full = true, force = true, menu = true)
+        val fid = p.featureId?.takeIf { it.contains(":") } ?: return
+        if (googleOff() || _state.value.lowData) return
+        if (menuFetchFid == fid && menuJob?.isActive == true) return
+        if (fid in menuFetchedFids && (p.menuPages.isNotEmpty() || p.dishPhotos.isNotEmpty() || p.menuUrl != null || p.menuSections.isNotEmpty())) return
+
+        menuJob?.cancel()
+        menuFetchFid = fid
+        _state.update { if (it.selected?.featureId == fid) it.copy(menuLoadingFor = fid) else it }
+
+        fun applyMenu(menu: app.vela.core.model.PlaceMenu) {
+            if (menu.isEmpty) return
+            _state.update { st ->
+                val place = st.selected
+                if (place?.featureId != fid) st else st.copy(
+                    selected = place.copy(
+                        menuUrl = menu.menuUrl ?: place.menuUrl,
+                        menuPages = if (menu.menuPages.isEmpty()) place.menuPages
+                            else app.vela.core.data.MenuPhotos.mergeMenuPages(place.menuPages, menu.menuPages),
+                        dishPhotos = if (menu.highlights.isEmpty()) place.dishPhotos
+                            else app.vela.core.data.MenuPhotos.mergeDishes(place.dishPhotos, menu.highlights),
+                        menuProvider = menu.provider ?: place.menuProvider,
+                        menuSections = menu.sections.ifEmpty { place.menuSections },
+                    ),
+                )
+            }
+        }
+
+        menuJob = viewModelScope.launch {
+            val pagesJob = if (!app.vela.ui.LoadPhotos.on.value) null else launch {
+                val photos = runCatching { dataSource.menuGallery(fid, dishes = false) }.getOrDefault(emptyList())
+                if (photos.isNotEmpty()) _state.update { st ->
+                    val place = st.selected
+                    if (place?.featureId != fid) st else st.copy(
+                        selected = place.copy(menuPages = app.vela.core.data.MenuPhotos.mergeMenuPages(place.menuPages, photos)),
+                    )
+                }
+            }
+            val dishesJob = if (!app.vela.ui.LoadPhotos.on.value) null else launch {
+                val photos = runCatching { dataSource.menuGallery(fid, dishes = true) }.getOrDefault(emptyList())
+                if (photos.isNotEmpty()) _state.update { st ->
+                    val place = st.selected
+                    if (place?.featureId != fid) st else st.copy(
+                        selected = place.copy(dishPhotos = app.vela.core.data.MenuPhotos.mergeDishes(place.dishPhotos, photos)),
+                    )
+                }
+            }
+            val searchMenuJob = launch {
+                val menu = runCatching {
+                    webMenu.fetch(p, onPartial = { part -> applyMenu(part) })
+                }.getOrDefault(app.vela.core.model.PlaceMenu())
+                applyMenu(menu)
+            }
+            pagesJob?.join()
+            dishesJob?.join()
+            searchMenuJob.join()
+            val sel = _state.value.selected
+            if (sel?.featureId == fid && (sel.menuPages.isNotEmpty() || sel.dishPhotos.isNotEmpty() || sel.menuUrl != null || sel.menuSections.isNotEmpty())) {
+                menuFetchedFids.add(fid)
+            }
+            if (menuFetchFid == fid) menuFetchFid = null
+            _state.update { st -> if (st.menuLoadingFor == fid) st.copy(menuLoadingFor = null) else st }
+        }
     }
 
     /** "Show photos" tapped ([app.vela.ui.PhotosOnTap]). */
@@ -4937,7 +5000,7 @@ class MapViewModel @Inject constructor(
         fetchPhotos(p, force = true)
     }
 
-    private fun fetchPhotos(p: Place, full: Boolean = app.vela.ui.FullPlaceLoad.on.value, force: Boolean = false, menu: Boolean = false) {
+    private fun fetchPhotos(p: Place, full: Boolean = app.vela.ui.FullPlaceLoad.on.value, force: Boolean = false) {
         // "Load photos" off: never start the gallery scrape (it's the heaviest per-place
         // request); the sheet also hides the photo strip, so no loading flag either.
         if (!app.vela.ui.LoadPhotos.on.value || googleOff()) return
@@ -4960,23 +5023,7 @@ class MapViewModel @Inject constructor(
         _state.update { it.copy(photosNextToken = null) } // never page place B with place A's cursor
         if (photoWorthy) _state.update { if (it.selected?.featureId == fid) it.copy(photosLoading = true) else it }
         photosJob?.cancel()
-        menuFetchFid = if (menu) fid else null
         photosJob = viewModelScope.launch {
-            // The limited web gallery often has no tabs. Request each category directly
-            // and publish it independently while the page looks for the menu link.
-            val menuJobs = if (!menu) emptyList() else listOf(false, true).map { dishes ->
-                launch {
-                    val photos = runCatching { dataSource.menuGallery(fid, dishes) }.getOrDefault(emptyList())
-                    if (photos.isNotEmpty()) _state.update { st ->
-                        val place = st.selected
-                        if (place?.featureId != fid) st else st.copy(
-                            selected = if (dishes) {
-                                place.copy(dishPhotos = app.vela.core.data.MenuPhotos.mergeDishes(place.dishPhotos, photos))
-                            } else place.copy(menuPages = photos),
-                        )
-                    }
-                }
-            }
             // FIRST BATCH = ONE REQUEST (2026-09-23): the gallery RPC (hspqX) answers a plain request
             // once it carries Calibration.rpcContext, with each photo's date. The page walk (a whole
             // Google web app) runs only for "More photos" (it adds the Menu tab), or when the RPC
@@ -5119,8 +5166,6 @@ class MapViewModel @Inject constructor(
             // Wait for the date fetch before the final apply so the settled gallery is dated
             // even when the RPC was slower than the walk (partials may have gone out dateless).
             datesJob?.join()
-            menuJobs.forEach { it.join() }
-            if (menuFetchFid == fid) menuFetchFid = null
             _state.update { st ->
                 val sel = st.selected
                 if (sel?.featureId == fid) {
@@ -5714,6 +5759,8 @@ class MapViewModel @Inject constructor(
                     phone = cur.phone ?: twin.phone,
                     website = cur.website ?: twin.website,
                     menuUrl = cur.menuUrl ?: twin.menuUrl,
+                    menuProvider = cur.menuProvider ?: twin.menuProvider,
+                    menuSections = cur.menuSections.ifEmpty { twin.menuSections },
                     dishPhotos = app.vela.core.data.MenuPhotos.mergeDishes(cur.dishPhotos, twin.dishPhotos),
                     hours = cur.hours.ifEmpty { twin.hours },
                 ))

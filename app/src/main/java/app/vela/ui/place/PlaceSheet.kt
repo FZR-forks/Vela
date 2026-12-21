@@ -282,6 +282,7 @@ fun PlaceSheet(
     onShowReviews: (() -> Unit)? = null,
     reviewsMoreLoading: Boolean = false,
     photosLoading: Boolean = false,
+    menuLoading: Boolean = false,
     /** The strip holds the first batch only: end it with a "More photos" tile. */
     morePhotos: Boolean = false,
     onMorePhotos: () -> Unit = {},
@@ -540,6 +541,12 @@ fun PlaceSheet(
     var tabKeys by remember(place.id) { mutableStateOf(listOf("Overview")) }
     var tabRowY by remember(place.id) { mutableStateOf(Float.MAX_VALUE) }
     var bodyY by remember { mutableStateOf(0f) }
+    var pinnedTabH by remember { mutableStateOf(0f) }
+    var pinnedChipH by remember { mutableStateOf(0f) }
+    var menuChips by remember(place.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var menuActiveChip by remember(place.id) { mutableStateOf<String?>(null) }
+    var menuChipRowY by remember(place.id) { mutableStateOf(Float.MAX_VALUE) }
+    var menuJump by remember(place.id) { mutableStateOf<(String) -> Unit>({}) }
     val tabScope = rememberCoroutineScope()
     // Landing minimized rescrolls the body to its top. The fold clamps most of a scrolled
     // body away as the content shrinks, but a couple of lines of residue can survive (a
@@ -1160,7 +1167,20 @@ fun PlaceSheet(
                 onMoreReviews = onMoreReviews, reviewsMoreLoading = reviewsMoreLoading, onShowReviews = onShowReviews,
                 resolving = resolving, selectedKey = placeTab, onSelect = { placeTab = it },
                 onTabs = { tabKeys = it }, onTabRowY = { tabRowY = it },
-                photosLoading = photosLoading, morePhotos = morePhotos, onMorePhotos = onMorePhotos, onPhotoCategories = onPhotoCategories,
+                photosLoading = photosLoading, menuLoading = menuLoading,
+                onScrollBy = { delta -> tabScope.launch { bodyScroll.animateScrollBy(delta) } },
+                scrollAnchorY = bodyY +
+                    (if (pinnedTabH > 0f) pinnedTabH else with(density) { 48.dp.toPx() }) +
+                    (if (menuChips.size > 1) {
+                        if (pinnedChipH > 0f) pinnedChipH else with(density) { 52.dp.toPx() }
+                    } else 0f),
+                onMenuNav = { chips, active, chipY, jump ->
+                    menuChips = chips
+                    menuActiveChip = active
+                    menuChipRowY = chipY
+                    menuJump = jump
+                },
+                morePhotos = morePhotos, onMorePhotos = onMorePhotos, onPhotoCategories = onPhotoCategories,
                 photosHeld = onShowPhotos != null,
                 overviewTail = {
             // Other Google listings at the same spot (a co-branded shop's duplicate
@@ -1399,21 +1419,42 @@ fun PlaceSheet(
             }
             }
             }
-            // Pinned copy of the tab row once the in-flow one scrolls under the top edge.
+            // Pinned copy of the tab row once the in-flow one scrolls under the top edge, plus
+            // the Menu section chip bar pinned underneath when scrolling down a restaurant menu.
+            val effectivePinnedTabH = if (pinnedTabH > 0f) pinnedTabH else with(density) { 48.dp.toPx() }
+            val showPinnedTabs = extrasComposed && !minimizedState.value && !reviewsEngaged.value && tabKeys.size > 1 && tabRowY < bodyY
+            val showPinnedMenuChips = showPinnedTabs && placeTab == "Menu" && menuChips.size > 1 && menuChipRowY < bodyY + effectivePinnedTabH
             androidx.compose.animation.AnimatedVisibility(
-                visible = extrasComposed && !minimizedState.value && !reviewsEngaged.value && tabKeys.size > 1 && tabRowY < bodyY,
+                visible = showPinnedTabs,
                 enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)),
                 exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
             ) {
-                PlaceTabRow(
-                    tabKeys, tabKeys.indexOf(placeTab).takeIf { it >= 0 } ?: 0, menuTabNameOf(place), ink,
-                    onSelect = { k ->
-                        placeTab = k
-                        val delta = tabRowY - bodyY
-                        tabScope.launch { bodyScroll.scrollBy(delta) }
-                    },
-                    modifier = Modifier.background(if (dark) SheetDark else SheetLight).padding(horizontal = 20.dp),
-                )
+                Column(Modifier.background(if (dark) SheetDark else SheetLight)) {
+                    PlaceTabRow(
+                        tabKeys, tabKeys.indexOf(placeTab).takeIf { it >= 0 } ?: 0, menuTabNameOf(place), ink,
+                        onSelect = { k ->
+                            placeTab = k
+                            val delta = tabRowY - bodyY
+                            tabScope.launch { bodyScroll.scrollBy(delta) }
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .onGloballyPositioned { pinnedTabH = it.size.height.toFloat() },
+                    )
+                    if (showPinnedMenuChips) {
+                        MenuSectionChipRow(
+                            chips = menuChips,
+                            activeKey = menuActiveChip,
+                            ink = ink,
+                            onSelect = menuJump,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { pinnedChipH = it.size.height.toFloat() }
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                        )
+                        HorizontalDivider(color = dim.copy(alpha = 0.14f))
+                    }
+                }
             }
             }
         }
@@ -3854,74 +3895,346 @@ internal fun shareText(context: Context, text: String) {
 /** A result card's Share. */
 internal fun sharePlace(context: Context, place: Place) = shareText(context, sharePlaceText(place))
 
-/** Keep menu scans and visitor dish photos separate, including in the full-screen viewer. */
+/** Horizontal section anchor chips shared by the in-flow Menu header and the pinned bar. */
 @Composable
-private fun MenuTab(place: Place, menuIndices: List<Int>, loading: Boolean, ink: Color, dim: Color) {
+private fun MenuSectionChipRow(
+    chips: List<Pair<String, String>>,
+    activeKey: String?,
+    ink: Color,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    val activeIdx = chips.indexOfFirst { it.first == activeKey }.coerceAtLeast(0)
+    LaunchedEffect(activeIdx, chips.size) {
+        if (chips.isNotEmpty() && activeIdx in chips.indices) {
+            runCatching { listState.animateScrollToItem(activeIdx) }
+        }
+    }
+    LazyRow(
+        state = listState,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier,
+    ) {
+        items(chips, key = { it.first }) { (key, label) ->
+            val isSelected = key == activeKey
+            val shape = RoundedCornerShape(8.dp)
+            Box(
+                Modifier
+                    .clip(shape)
+                    .background(if (isSelected) ink.copy(alpha = 0.12f) else Color.Transparent)
+                    .dpadHighlight(shape)
+                    .clickable { onSelect(key) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                    color = if (isSelected) ink else ink.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 220.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Google Maps-style Menu tab: sticky section anchor chips, menu scan photos, explicit menu link,
+ *  named/Popular Highlights grid, and full structured menu sections with prices, descriptions, and
+ *  dish thumbnails. */
+@Composable
+private fun MenuTab(
+    place: Place,
+    menuIndices: List<Int>,
+    loading: Boolean,
+    ink: Color,
+    dim: Color,
+    onScrollBy: (Float) -> Unit = {},
+    scrollAnchorY: Float = 0f,
+    onMenuNav: (List<Pair<String, String>>, String?, Float, (String) -> Unit) -> Unit = { _, _, _, _ -> },
+) {
     val context = LocalContext.current
     val pages = (place.menuPages + menuIndices.mapNotNull { i ->
         place.photoUrls.getOrNull(i)?.let { Photo(it, place.photoDates.getOrNull(i)) }
     }).distinctBy { it.url.substringBefore('=') }
     val pageIds = pages.mapTo(mutableSetOf()) { it.url.substringBefore('=') }
-    val dishes = place.dishPhotos.filterNot { it.url.substringBefore('=') in pageIds }
+    val allDishes = place.dishPhotos.filterNot { it.url.substringBefore('=') in pageIds }
+    // When Google supplies named dish highlights, keep unnamed visitor uploads out of the
+    // Highlights grid so the structured menu sits right below the highlights, matching Google Maps.
+    val namedDishes = allDishes.filter { !it.dishName.isNullOrBlank() }
+    val dishes = if (namedDishes.isNotEmpty()) namedDishes else allDishes
     val link = place.menuUrl?.takeUnless { app.vela.ui.HideExternalLinks.on.value }
+    val sections = place.menuSections
+    val hasViewMenu = pages.isNotEmpty() || link != null
+    val hasHighlights = dishes.isNotEmpty()
+    val hasStructured = sections.isNotEmpty()
+    val hasAnyContent = hasViewMenu || hasHighlights || hasStructured
+
     var viewer by remember(place.id) { mutableStateOf<Pair<List<Photo>, Int>?>(null) }
-    var highlights by remember(place.id) { mutableStateOf(false) }
-    val hasSections = (pages.isNotEmpty() || link != null) && dishes.isNotEmpty()
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (hasSections) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                FilterChip(!highlights, { highlights = false }, { Text(stringResource(R.string.place_view_menu)) })
-                FilterChip(highlights, { highlights = true }, { Text(stringResource(R.string.place_menu_highlights)) })
-            }
+    var expandHighlights by remember(place.id) { mutableStateOf(false) }
+    val sectionAnchors = remember(place.id) { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
+    var chipRowY by remember(place.id) { mutableStateOf(Float.MAX_VALUE) }
+    var chipBarBottomY by remember(place.id) { mutableStateOf(scrollAnchorY) }
+
+    val viewMenuLabel = stringResource(R.string.place_view_menu)
+    val highlightsLabel = stringResource(R.string.place_menu_highlights)
+    val chips = remember(hasViewMenu, hasHighlights, sections, viewMenuLabel, highlightsLabel) {
+        buildList {
+            if (hasViewMenu) add("view_menu" to viewMenuLabel)
+            if (hasHighlights) add("highlights" to highlightsLabel)
+            sections.forEachIndexed { idx, sec -> add("sec_$idx" to sec.title) }
         }
-        if (loading && pages.isEmpty() && link == null) {
+    }
+    // Track which section currently sits at/above the top anchor as the user scrolls.
+    val activeChip = remember(chips, sectionAnchors.toMap(), scrollAnchorY) {
+        val threshold = scrollAnchorY + 80f
+        var best: String? = chips.firstOrNull()?.first
+        for ((key, _) in chips) {
+            val y = sectionAnchors[key] ?: continue
+            if (y <= threshold) best = key
+        }
+        best
+    }
+    val jumpTo: (String) -> Unit = { key ->
+        val y = sectionAnchors[key]
+        if (y != null) {
+            val targetAnchor = if (scrollAnchorY > 0f) scrollAnchorY + 24f else chipBarBottomY + 16f
+            onScrollBy(y - targetAnchor)
+        }
+    }
+    androidx.compose.runtime.SideEffect {
+        onMenuNav(chips, activeChip, chipRowY, jumpTo)
+    }
+
+    val shownDishes = if (namedDishes.isNotEmpty() && !expandHighlights && dishes.size > 6) {
+        dishes.take(6)
+    } else dishes
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (chips.size > 1) {
+            MenuSectionChipRow(
+                chips = chips,
+                activeKey = activeChip,
+                ink = ink,
+                onSelect = jumpTo,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { c ->
+                        val b = c.boundsInWindow()
+                        chipRowY = b.top
+                        if (b.bottom > 0f) chipBarBottomY = b.bottom
+                    },
+            )
+        }
+
+        if (loading && !hasAnyContent) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(stringResource(R.string.place_loading_menu), style = MaterialTheme.typography.bodySmall, color = dim)
+        } else if (loading) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         }
-        if (!highlights || !hasSections) {
-            if (pages.isNotEmpty()) {
-                Text(stringResource(R.string.place_tab_menu), style = MaterialTheme.typography.titleMedium, color = ink)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pages.forEachIndexed { index, photo ->
-                        MenuTile(photo, index, Modifier.size(112.dp), dim) { viewer = pages to index }
-                    }
-                }
-            }
-            if (link != null) {
-                val host = remember(link) { Uri.parse(link).host?.removePrefix("www.").orEmpty() }
-                HorizontalDivider(color = dim.copy(alpha = 0.2f))
-                Row(
-                    Modifier.fillMaxWidth().dpadHighlight(RoundedCornerShape(12.dp)).clickable {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
-                    }.padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Sym.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Text(stringResource(R.string.place_menu_link), style = MaterialTheme.typography.bodyMedium, color = ink)
-                    Text(" · $host", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (hasSections) HorizontalDivider(thickness = 6.dp, color = dim.copy(alpha = 0.1f))
-        }
-        if (dishes.isNotEmpty()) {
-            Text(stringResource(R.string.place_menu_highlights), style = MaterialTheme.typography.titleLarge, color = ink)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                dishes.indices.chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { i ->
-                            MenuTile(dishes[i], i, Modifier.weight(1f).aspectRatio(0.8f), dim) { viewer = dishes to i }
+
+        if (hasViewMenu) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.onGloballyPositioned { sectionAnchors["view_menu"] = it.positionInWindow().y },
+            ) {
+                if (pages.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.place_tab_menu),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = ink,
+                    )
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pages.forEachIndexed { index, photo ->
+                            MenuTile(photo, index, Modifier.size(120.dp), dim) { viewer = pages to index }
                         }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+                if (link != null) {
+                    val host = remember(link) { Uri.parse(link).host?.removePrefix("www.").orEmpty() }
+                    if (pages.isNotEmpty()) HorizontalDivider(color = dim.copy(alpha = 0.18f))
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).dpadHighlight(RoundedCornerShape(12.dp)).clickable {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
+                        }.padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Sym.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text(stringResource(R.string.place_menu_link), style = MaterialTheme.typography.bodyMedium, color = ink)
+                        if (host.isNotEmpty()) {
+                            Text(
+                                " · $host",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
-        } else if (!loading && pages.isEmpty() && link == null) {
+            if (hasHighlights || hasStructured) {
+                HorizontalDivider(thickness = 6.dp, color = dim.copy(alpha = 0.1f))
+            }
+        }
+
+        if (hasHighlights) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.onGloballyPositioned { sectionAnchors["highlights"] = it.positionInWindow().y },
+            ) {
+                Text(
+                    stringResource(R.string.place_menu_highlights),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = ink,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    shownDishes.indices.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { i ->
+                                MenuTile(shownDishes[i], i, Modifier.weight(1f).aspectRatio(0.78f), dim) { viewer = dishes to i }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                if (namedDishes.isNotEmpty() && dishes.size > 6) {
+                    TextButton(
+                        onClick = { expandHighlights = !expandHighlights },
+                        modifier = Modifier.fillMaxWidth().dpadHighlight(RoundedCornerShape(10.dp)),
+                    ) {
+                        Text(
+                            if (expandHighlights) stringResource(R.string.place_menu_show_less)
+                            else stringResource(R.string.place_menu_show_all, dishes.size),
+                        )
+                    }
+                }
+            }
+            if (hasStructured) {
+                HorizontalDivider(thickness = 6.dp, color = dim.copy(alpha = 0.1f))
+            }
+        }
+
+        if (hasStructured) {
+            place.menuProvider?.let { provider ->
+                Text(provider, style = MaterialTheme.typography.bodySmall, color = dim)
+            }
+            sections.forEachIndexed { secIndex, section ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { sectionAnchors["sec_$secIndex"] = it.positionInWindow().y },
+                ) {
+                    Text(
+                        section.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ink,
+                    )
+                    section.subtitle?.let { sub ->
+                        Text(
+                            sub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = dim,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    section.items.forEachIndexed { itemIndex, item ->
+                        MenuItemRow(item, ink, dim) { photoUrl ->
+                            val caption = listOfNotNull(item.name, item.price).joinToString(" · ")
+                            viewer = listOf(Photo(photoUrl.atWidth(1024), dishName = caption)) to 0
+                        }
+                        if (itemIndex < section.items.lastIndex) {
+                            HorizontalDivider(color = dim.copy(alpha = 0.16f))
+                        }
+                    }
+                }
+                if (secIndex < sections.lastIndex) {
+                    HorizontalDivider(thickness = 6.dp, color = dim.copy(alpha = 0.1f))
+                }
+            }
+        }
+
+        if (!loading && !hasAnyContent) {
             Text(stringResource(R.string.place_no_menu), style = MaterialTheme.typography.bodyMedium, color = dim)
         }
     }
     viewer?.let { (photos, start) ->
         PhotoGallery(photos.map { it.url }, photos.map { it.dishName ?: it.postedText }, start) { viewer = null }
+    }
+}
+
+@Composable
+private fun MenuItemRow(
+    item: app.vela.core.model.MenuItem,
+    ink: Color,
+    dim: Color,
+    onOpenPhoto: (String) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    item.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = ink,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (item.popular) {
+                    Text(
+                        stringResource(R.string.place_dish_popular),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ink,
+                        modifier = Modifier
+                            .background(dim.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            item.description?.let { desc ->
+                Text(
+                    desc,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = dim,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            item.price?.let { price ->
+                Text(
+                    price,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = ink,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+        item.photoUrl?.let { url ->
+            Spacer(Modifier.width(12.dp))
+            val thumbShape = RoundedCornerShape(12.dp)
+            PlacePhoto(
+                url = url,
+                contentDescription = item.name,
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(thumbShape)
+                    .background(dim.copy(alpha = 0.14f))
+                    .dpadHighlight(thumbShape)
+                    .clickable { onOpenPhoto(url) },
+            )
+        }
     }
 }
 
@@ -3934,8 +4247,8 @@ private fun MenuTile(photo: Photo, index: Int, modifier: Modifier, dim: Color, o
             contentDescription = if (photo.dishName == null) stringResource(R.string.place_photo_number, index + 1) else null,
             modifier = Modifier.fillMaxSize(),
         )
-        val badge = Modifier.padding(10.dp).background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 3.dp)
+        val badge = Modifier.padding(10.dp).background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
         if (photo.popular) {
             Text(stringResource(R.string.place_dish_popular), modifier = Modifier.align(Alignment.TopStart).then(badge),
                 style = MaterialTheme.typography.labelMedium, color = Color.White)
@@ -4109,6 +4422,10 @@ private fun PlaceTabs(
     onTabs: (List<String>) -> Unit = {},
     onTabRowY: (Float) -> Unit = {},
     photosLoading: Boolean = false,
+    menuLoading: Boolean = false,
+    onScrollBy: (Float) -> Unit = {},
+    scrollAnchorY: Float = 0f,
+    onMenuNav: (List<Pair<String, String>>, String?, Float, (String) -> Unit) -> Unit = { _, _, _, _ -> },
     morePhotos: Boolean = false,
     onMorePhotos: () -> Unit = {},
     onPhotoCategories: (() -> Unit)? = null,
@@ -4154,6 +4471,7 @@ private fun PlaceTabs(
         isFoodPlace = isFoodPlace,
         hasMenuPhotos = menuIndices.isNotEmpty() || place.menuPages.isNotEmpty() || place.dishPhotos.isNotEmpty(),
         hasMenuUrl = place.menuUrl != null,
+        hasMenuSections = place.menuSections.isNotEmpty(),
         canLoadCategories = onPhotoCategories != null,
         currentlyOnMenu = selectedKey == "Menu",
     )
@@ -4172,9 +4490,9 @@ private fun PlaceTabs(
     }
     androidx.compose.runtime.SideEffect { onTabs(tabs) }
     val selected = tabs.indexOf(selectedKey).takeIf { it >= 0 } ?: 0
-    // Tapping a food place's Menu tab triggers the gallery category walk on demand.
-    LaunchedEffect(place.id, tabs[selected]) {
-        if (tabs[selected] == "Menu" && place.menuPages.isEmpty() && onPhotoCategories != null) {
+    // Tapping a food place's Menu tab loads menu photos, link, highlights, and structured sections.
+    LaunchedEffect(place.featureId ?: place.id, tabs[selected]) {
+        if (tabs[selected] == "Menu" && onPhotoCategories != null) {
             onPhotoCategories()
         }
     }
@@ -4270,7 +4588,7 @@ private fun PlaceTabs(
                 }
                 "Updates" -> UpdatesSection(place.updates, ink, dim, title = false)
                 "Menu" -> {
-                    MenuTab(place, menuIndices, photosLoading, ink, dim)
+                    MenuTab(place, menuIndices, menuLoading, ink, dim, onScrollBy = onScrollBy, scrollAnchorY = scrollAnchorY, onMenuNav = onMenuNav)
                 }
             }
         }

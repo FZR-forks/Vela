@@ -625,8 +625,10 @@
     <string name="place_menu_link">Menu link</string>
     <string name="place_tab_menu">Menu</string>
     <string name="place_view_menu">View menu</string>
+    <string name="place_menu_show_all">Show all (%1$d)</string>
+    <string name="place_menu_show_less">Show less</string>
     <string name="place_loading_menu">Loading menu…</string>
-    <string name="place_no_menu">No menu photos available.</string>
+    <string name="place_no_menu">No menu available.</string>
     <string name="place_tab_about">About</string>
     <string name="place_sort_relevant">Most relevant</string>
     <string name="place_sort_newest">Newest</string>
