@@ -2050,6 +2050,7 @@ fun MapScreen(
                 onMoreReviews = if (state.reviewsNextToken != null) vm::loadMoreReviews else null,
                 reviewsMoreLoading = state.reviewsMoreLoading,
                 photosLoading = state.photosLoading,
+                menuLoading = state.menuLoadingFor != null && state.menuLoadingFor == state.selected?.featureId,
                 morePhotos = state.morePhotosFor != null && state.morePhotosFor == state.selected?.featureId,
                 onMorePhotos = vm::loadAllPhotos,
                 onShowPhotos = if (state.photosAwaitingTapFor != null && state.photosAwaitingTapFor == state.selected?.featureId) vm::loadPhotosNow else null,
