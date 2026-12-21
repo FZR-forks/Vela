@@ -39,8 +39,13 @@ class WebPhotoFetcher @Inject constructor(
     private val hists = ConcurrentHashMap<String, (List<Int>) -> Unit>()
     private val infos = ConcurrentHashMap<String, String>()
     private val dateCbs = ConcurrentHashMap<String, (List<Pair<String, String>>) -> Unit>()
+    private val menuDetails = ConcurrentHashMap<String, (String) -> Unit>()
+    private val dishCache = ConcurrentHashMap<String, List<Photo>>()
+    private val menuUrlCbs = ConcurrentHashMap<String, (String) -> Unit>()
     // featureId -> (image id -> date text) mined from the place page, so cache-hits keep dates.
     private val dateCache = ConcurrentHashMap<String, List<Pair<String, String>>>()
+    // featureId -> restaurant menu URL scraped from the place overview, so cache-hits keep it.
+    private val menuUrlCache = ConcurrentHashMap<String, String>()
     // Feature ids whose TAB-LESS cached gallery already got its one self-heal retry this session.
     private val retriedTabless = java.util.Collections.synchronizedSet(HashSet<String>())
     // featureId -> [5-star..1-star] counts, so a cached-gallery revisit still gets its histogram
@@ -89,6 +94,19 @@ class WebPhotoFetcher @Inject constructor(
                 }
             }.getOrNull().orEmpty()
             if (pairs.isNotEmpty()) dateCbs[id]?.invoke(pairs)
+        }
+
+        @JavascriptInterface
+        fun onMenuDetails(id: String, raw: String) {
+            if (raw.length <= 256_000) menuDetails[id]?.invoke(raw)
+        }
+
+        // The place overview's Menu action link (e.g. a[data-item-id="menu"]), if the restaurant
+        // publishes a web menu. One-shot per fetch; JavaBridge thread.
+        @JavascriptInterface
+        fun onMenuUrl(id: String, url: String) {
+            val clean = url.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return
+            menuUrlCbs[id]?.invoke(clean)
         }
 
         // Why the walk ended the way it did (tab count, when the gallery opened, whether the
@@ -150,11 +168,15 @@ class WebPhotoFetcher @Inject constructor(
         onPartial: ((List<Photo>) -> Unit)? = null,
         onHistogram: ((List<Int>) -> Unit)? = null,
         onPhotoDates: ((List<Pair<String, String>>) -> Unit)? = null,
+        onMenuUrl: ((String) -> Unit)? = null,
+        onDishes: ((List<Photo>) -> Unit)? = null,
     ): List<Photo> {
         val cid = cidOf(featureId) ?: return emptyList()
         synchronized(cache) { cache[featureId] }?.let { cached ->
             if (onHistogram != null) histCache[featureId]?.let(onHistogram) // cached walk = cached histogram
             if (onPhotoDates != null) dateCache[featureId]?.let(onPhotoDates)
+            if (onDishes != null) dishCache[featureId]?.let(onDishes)
+            if (onMenuUrl != null) menuUrlCache[featureId]?.let(onMenuUrl)
             // A CATEGORIZED gallery is served from cache forever (it can't get better). A
             // TAB-LESS one gets ONE fresh walk per session: one flaky fetch used to poison the
             // place all session, "sometimes there's just no Menu tab" (user 2026-07-11). The
@@ -172,6 +194,16 @@ class WebPhotoFetcher @Inject constructor(
                     if (onPartial != null) partials[id] = { raw -> onPartial(parseLines(raw)) }
                     hists[id] = { counts -> histCache[featureId] = counts; onHistogram?.invoke(counts) }
                     dateCbs[id] = { pairs -> dateCache[featureId] = pairs; onPhotoDates?.invoke(pairs) }
+                    menuUrlCbs[id] = { url -> menuUrlCache[featureId] = url; onMenuUrl?.invoke(url) }
+                    menuDetails[id] = detail@{ raw ->
+                        val (url, dishes) = app.vela.core.data.google.parse.SearchParser.embeddedMenu(raw, featureId)
+                            ?: return@detail
+                        if (url != null) menuUrlCbs[id]?.invoke(url)
+                        if (dishes.isNotEmpty()) {
+                            dishCache[featureId] = dishes
+                            onDishes?.invoke(dishes)
+                        }
+                    }
                     // Blank the PREVIOUS place's DOM before navigating: on a slow load the MAX_LOAD
                     // cap can inject the scraper before the new page commits, and against an empty
                     // DOM that yields an empty result (safe) instead of the previous place's photos
@@ -184,6 +216,8 @@ class WebPhotoFetcher @Inject constructor(
                 partials.remove(reqId)
                 hists.remove(reqId)
                 dateCbs.remove(reqId)
+                menuDetails.remove(reqId)
+                menuUrlCbs.remove(reqId)
                 injected.remove(reqId)
                 caps.remove(reqId)
                 earlies.remove(reqId)
@@ -260,31 +294,64 @@ class WebPhotoFetcher @Inject constructor(
               function ok(u){ return !!u && u.indexOf('googleusercontent')>=0 && !/streetviewpixels/.test(u) && !/\/a[\/-]|ACg8oc|ALV-/.test(u); }
               function idOf(u){ return u.replace(/=[wshpc].*$/,''); }
               function urlOf(el){ var u=el.currentSrc||el.src||''; if(!u || u.indexOf('googleusercontent')<0){ var bg=el.style.backgroundImage||''; if(!bg){ try{ bg=getComputedStyle(el).backgroundImage||''; }catch(e){} } var m=bg.match(/url\(["']?([^"')]+)/); if(m) u=m[1]; } return u; }
-              function collect(cat,skip){ [].slice.call(document.querySelectorAll('img,[role="img"],button,a,[style*="background"]')).forEach(function(el){ var u=urlOf(el); if(ok(u)){ var k=idOf(u); if(skip && skip[k]) return; if(!acc[k]) acc[k]={c:cat,u:u}; } }); }
+              function collect(cat,skip){ [].slice.call(document.querySelectorAll('img,[role="img"],button,a,[style*="background"]')).forEach(function(el){ var u=urlOf(el); if(ok(u)){ var k=idOf(u); if(skip && skip[k]) return; if(!acc[k]) acc[k]={c:cat,u:u}; else if(cat && !acc[k].c) acc[k].c=cat; } }); }
               function snap(){ var s={}; [].slice.call(document.querySelectorAll('img,[role="img"],button,a,[style*="background"]')).forEach(function(el){ var u=urlOf(el); if(ok(u)) s[idOf(u)]=1; }); return s; }
               // Tabs come from role="tab" ONLY: the place overview also has a bare "Menu" ACTION LINK (an
               // <a> to the restaurant's own site) - clicking that would navigate the WebView off Maps and
               // kill the scrape. (The Kotlin side also blocks off-google navigations as a belt-and-braces.)
               function tabEls(){ return [].slice.call(document.querySelectorAll('[role="tab"]')); }
-              function clickTab(name){ var ts=tabEls(); for(var i=0;i<ts.length;i++){ if((((ts[i].getAttribute('aria-label')||ts[i].textContent)||'').trim())===name){ try{ ts[i].click(); }catch(e){} return; } } }
-              function tabSelected(name){ var ts=tabEls(); for(var i=0;i<ts.length;i++){ var t=(((ts[i].getAttribute('aria-label')||ts[i].textContent)||'').trim()); if(t===name) return ts[i].getAttribute('aria-selected')==='true'; } return false; }
+              // Google can announce a count in aria-label while displaying a plain category.
+              // Use the same normalized name for discovery, activation and selection.
+              function tabName(el){
+                var visible=(el.textContent||'').trim();
+                var label=(el.getAttribute('aria-label')||'').trim();
+                var name=CATRE.test(visible) ? visible : label||visible;
+                return name.replace(/\s*\(?[\d,.]+\)?$/,'').trim();
+              }
+              function tabFor(name){ return tabEls().find(function(el){ return tabName(el)===name; }); }
+              function clickTab(name){ var el=tabFor(name); if(el) el.click(); }
+              function tabSelected(name){ var el=tabFor(name); return !!el && el.getAttribute('aria-selected')==='true'; }
               // One-shot: after the gallery opens, its own tiles carry "Photo 2 of 45"-style labels that
               // match /photos?/ - re-firing this would click INTO a photo lightbox and break the tab walk.
               function clickPhotos(){ if(opened) return; var bs=[].slice.call(document.querySelectorAll('button,a')); for(var i=0;i<bs.length;i++){ var l=((bs[i].getAttribute('aria-label')||'')+' '+(bs[i].textContent||'')).toLowerCase(); if((/(^|\s)photos?(\s|${'$'})|see (all )?photos|all photos/.test(l)) && !/street ?view|review|profile|video/.test(l)){ try{ bs[i].click(); }catch(e){} opened=true; openedAt=tries; return; } } }
               function scroll(){ try{ [].slice.call(document.querySelectorAll('div')).forEach(function(d){ if(d.scrollHeight>d.clientHeight+300 && d.clientHeight>200) d.scrollTop=d.scrollHeight; }); }catch(e){} }
-              // A real category tab is a clean name ("Menu", "Food & drink", "By owner") - EXCLUDE photo
-              // captions that also start with a category word ("Menu · Photo 1 of 12") via the letters-only test.
-              function tabsNow(){ var out=[]; tabEls().forEach(function(e){ var t=((e.getAttribute('aria-label')||e.textContent)||'').trim(); if(t && t.length<20 && CATRE.test(t) && /^[a-z &]+${'$'}/i.test(t) && out.indexOf(t)<0) out.push(t); }); return out; }
-              function lines(){ var out=[]; for(var k in acc) out.push((acc[k].c||'')+'\t'+acc[k].u); return out.slice(0,CAP).join("\n"); }
+              // A real category tab is a clean name ("Menu", "Menú", "Speisekarte & Getränke",
+              // "Food & drink", "By owner") - exclude photo captions ("Menu · Photo 1 of 12") via
+              // the no-dot/no-digit test, and sort Menu tabs first so the Menu tab fills right away.
+              function tabsNow(){ var out=[]; tabEls().forEach(function(e){ var t=tabName(e); if(t && t.length<32 && CATRE.test(t) && !/[·•\d]/.test(t) && out.indexOf(t)<0) out.push(t); }); out.sort(function(a,b){ return (MENURE.test(b)?1:0)-(MENURE.test(a)?1:0); }); return out; }
+              function lines(){
+                // The overview can already fill CAP before the Menu grid appears.
+                var menu=[], rest=[];
+                for(var k in acc){
+                  var item=acc[k], category=item.c||'';
+                  (MENURE.test(category) ? menu : rest).push(category+'\t'+item.u);
+                }
+                return menu.concat(rest).slice(0,CAP).join("\n");
+              }
               function finish(){ try{ VelaBridge.onInfo(ID, JSON.stringify({tabs:cats.length, opened:opened?1:0, openedAt:openedAt, rescued:rescued, ticks:tries})); }catch(e){} try{ VelaBridge.onResult(ID, lines()); }catch(e){ try{ VelaBridge.onResult(ID,''); }catch(e2){} } }
-              var histSent=0;
+              var histSent=0, menuUrlSent=0;
+              function findMenuUrl(){
+                if(menuUrlSent) return;
+                try{
+                  var a=document.querySelector('a[data-item-id="menu"][href^="http"]');
+                  if(!a){
+                    var ls=[].slice.call(document.querySelectorAll('a[href^="http"]'));
+                    for(var i=0;i<ls.length;i++){
+                      var lbl=((ls[i].getAttribute('aria-label')||'')+' '+(ls[i].textContent||'')).trim();
+                      var href=ls[i].getAttribute('href')||'';
+                      if((MENURE.test(lbl) || /^(open|view) menu\b/i.test(lbl)) && ls[i].getAttribute("data-item-id")!=="authority" && !/^https?:\/\/([^\/]*\.)?google\./i.test(href)){ a=ls[i]; break; }
+                    }
+                  }
+                  if(a && a.href){ menuUrlSent=1; VelaBridge.onMenuUrl(ID, a.href); }
+                }catch(e){}
+              }
               // The overview's rating-distribution table (each row: "5 stars, 612 reviews") - the
               // same rows the reviews panel carves; grabbed once in passing, costs nothing extra.
               function hist(){ if(histSent) return; var rows=[].slice.call(document.querySelectorAll('tr[aria-label]')).filter(function(r){ return /^\s*\d\s+stars?,/i.test(r.getAttribute('aria-label')||''); }); if(rows.length<5) return; var c={}; rows.forEach(function(r){ var m=(r.getAttribute('aria-label')||'').match(/^\s*(\d)\s+stars?,\s*([\d,]+)/i); if(m) c[m[1]]=parseInt(m[2].replace(/,/g,''),10); }); if(c['5']!==undefined && c['1']!==undefined){ histSent=1; try{ VelaBridge.onHistogram(ID, JSON.stringify([c['5']||0,c['4']||0,c['3']||0,c['2']||0,c['1']||0])); }catch(e){} } }
-              var sentN=0;
-              // Stream growth: the sheet fills in as photos are found instead of waiting ~20s for
-              // the full tab walk (first partial = the OVERVIEW's hero photos, ~1 tick after load).
-              function partial(){ var n=0; for(var k in acc) n++; if(n>sentN){ sentN=n; try{ VelaBridge.onPartial(ID, lines()); }catch(e){} } }
+              var sentSig='';
+              // Stream growth (both new photos and newly categorized Menu photos): the sheet fills in
+              // as tabs are visited instead of waiting ~20s for the full tab walk.
+              function partial(){ var n=0, c=0; for(var k in acc){ n++; if(acc[k].c) c++; } var sig=n+':'+c; if(n>0 && sig!==sentSig){ sentSig=sig; try{ VelaBridge.onPartial(ID, lines()); }catch(e){} } }
               // One-shot probe (menu-date hunt, user 2026-07-11): does the place page's own
               // APP_INITIALIZATION_STATE carry per-photo relative dates ("3 months ago")? If a
               // clean url-near-date shape shows in the snippet, extraction replaces the dead
@@ -343,11 +410,19 @@ class WebPhotoFetcher @Inject constructor(
                     else if(typeof n==='string' && n.length>2000){
                       bigStr++;
                       if(n.indexOf(' ago')>=0) withAgo++;
-                      if(n.indexOf('googleusercontent')>=0 || n.indexOf('lh3.')>=0){
+                      if(n.indexOf('googleusercontent')>=0 || n.indexOf('lh3.')>=0 || n.indexOf('https:')>=0){
                         withImg++;
                         var t=n; if(t.indexOf(")]}'")===0) t=t.substring(4);
                         var k=t.indexOf('['); if(k>=0 && k<8){
-                          try{ var parsed=JSON.parse(t.substring(k)); blobs++; walk(parsed,0); }catch(e3){}
+                          try{
+                            var parsed=JSON.parse(t.substring(k)); blobs++; walk(parsed,0);
+                            var place=parsed[6];
+                            if(isArr(place) && typeof place[10]==='string' && (place[38] || place[75] || place[120])){
+                              var menu=[];
+                              [10,38,75,120,146].forEach(function(i){menu[i]=place[i];});
+                              VelaBridge.onMenuDetails(ID,JSON.stringify(menu));
+                            }
+                          }catch(e3){}
                         }
                       }
                     }
@@ -361,6 +436,7 @@ class WebPhotoFetcher @Inject constructor(
                 tries++;
                 aisDates();
                 hist();
+                findMenuUrl();
                 if(phase===0){
                   collect(''); clickPhotos(); scroll();
                   // Wait until the gallery's category tabs actually exist. The old 8-tick (4 s)
@@ -379,7 +455,7 @@ class WebPhotoFetcher @Inject constructor(
                   // sweep was tagging page chrome + the previous grid's leftover tiles with the category
                   // (the "Menu tab full of non-menu pics" report, 2026-07-10). Menu tabs get a LONGER
                   // scroll dwell so a long menu is walked to the end, not sampled.
-                  else { if(sub===0){ pre=snap(); clickTab(cats[ci]); } scroll(); if(sub>=2 && tabSelected(cats[ci])) collect(cats[ci], pre); sub++; var dwell=MENURE.test(cats[ci])?14:6; if(sub>=dwell){ ci++; sub=0; } }
+                  else { if(sub===0){ pre=snap(); clickTab(cats[ci]); } if(sub>=1 && tabSelected(cats[ci])) { collect(cats[ci], pre); scroll(); } sub++; var dwell=MENURE.test(cats[ci])?14:6; if(sub>=dwell){ ci++; sub=0; } }
                 }
                 else {
                   // Late-tab rescue: tabs that appeared AFTER phase 0 gave up would silently be

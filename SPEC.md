@@ -908,7 +908,17 @@ rows; the data row is `["wrb.fr","<id>","<payload JSON string>",...]`.
 | Payload | `[0]` photos, `[5]` next cursor. `[1]` is not the photo total and is not read | `[1]` next-page token, `[2]` reviews, `[5]` true at the end of the list |
 | Entry | URL `[6][0]` (`googleusercontent` only, resized to `=w1024-h768`), date `[21][6][8]` = `[year, month, day, hour]` | under `[i][0]`: author `[1][4][5][0]`, avatar `[1][4][5][1]`, relative time `[1][6]`, stars `[2][0][0]`, text `[2][15][0][0]`, photos `[2][2][k][1][6][0]` |
 
-The photo RPC tags no category, so the Menu tab comes only from the page walk.
+Opening Menu requests the Menu and Food & drink galleries directly via ListEntityPhotos
+(`CgIYIQ` and `CgIYIA` at `[15][0][0]`, echoed at `[13][0]`; Menu pages retain all sources,
+Highlights keeps visitor uploads where `[21][6][0]` equals 2) in parallel with `WebMenuFetcher`,
+which loads the place's public desktop Google Search Knowledge Panel (`?ludocid=<cid>&hl=en`),
+verifies the panel's `[data-fid]` / CID against the selected place, reads any explicit `Menu:`
+link (resolving Google's `/goto` redirect wrapper), opens the Menu overlay, and extracts named
+and Popular dish highlights, menu scan photos, provider attribution, and full structured menu
+sections (titles, subtitles, item names, descriptions, prices, and dish thumbnails).
+Search and matching place previews can also supply named dishes from the type-1 highlight group
+at `[120][4]` (tag type 1 at `[23]` adds Popular) and explicit menu links (never a generic
+website).
 
 The feed stays off. Google limits a new anonymous session to five reviews with no paging. A
 full session answers a native request with an empty list and `[6] = [true]`: it requires the
@@ -927,6 +937,7 @@ and its parser.
 | `WebPhotoFetcher` (`photos`) | `/maps?hl=en` to warm, then `/maps?cid=<cid>&hl=en&gl=us`, 1200x3200 px | 55 s |
 | `WebPopularTimesFetcher` (`popular`) | `google.com/?hl=en&gl=us`, then `sessionWarmUrl`, then a same-origin `fetch` of the details search URL | 22 s |
 | `WebDirectionsFetcher` (`directions`) | `/maps/dir/<o>/<d>/data=!4m2!4m1!3e3?hl=<lang>&gl=us` | 20 s |
+| `WebMenuFetcher` (`menu`) | `google.com/search?q=<name>+<locality>+menu&ludocid=<cid>&hl=en`, 1280x2400 px | 18 s |
 | `WebStopDeparturesFetcher` (`stops`) | `/maps?cid=<cid>&hl=en&gl=us` | 20 s |
 | `WebCidResolver` | a `?cid=` link's page (`cidPageUrl`), read for the place it opens | see `WebCidResolver` |
 
@@ -1051,6 +1062,12 @@ the page fills it after load, and a small stub sits beside it.
   an empty block through a 10 to 20 second fetch that brings no chart.
 - Reviews tab: a full-width button to the all-reviews page, then the loaded list, sorted
   (relevance, highest, lowest) and filtered locally.
+- Menu tab: shown right after Overview on food and drink places (matching Google Maps) whenever
+  menu photos or a menu link are present, or when categories can load on tap (`MenuPhotos`). Tapping
+  Menu runs `loadPhotoCategories` on demand (canceling any uncategorized RPC batch in flight),
+  shows menu photos in a horizontal strip, then the explicit menu link if available,
+  then visitor photos in the two-column Highlights section. Each section opens its own
+  full-screen viewer. The general website, booking and ordering links stay separate.
 - Photos tab: a grid filtered by Google's photo categories. With none yet, a food place offers
   a Menu chip (`loadPhotoCategories`, the full walk, once per place).
 - Business posts from `paths.updates` land in `Place.updates` with no extra request. Overview
