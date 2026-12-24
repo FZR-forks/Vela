@@ -19,6 +19,10 @@ import org.maplibre.android.maps.MapView
 object HeatCap {
     val hot = mutableStateOf(false)
 
+    /** From thermal status `MODERATE` up, set by the same listener: the followed drive camera steps
+     *  at its slow rate ([DriveFramePacer]) before the phone gets [hot]. */
+    @Volatile var warm = false
+
     const val HOT_NAV_MAX_FPS = 30
     const val HIDDEN_MAX_FPS = 1
     // MapLibre ignores a cap of 0 or less; this one makes its frame budget well under a nanosecond.

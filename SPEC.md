@@ -4527,6 +4527,17 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   north, checked at camera idle because the turn's fling runs on after the fingers lift.
   While a drive follows the car a pinch does not turn the map. With "Keep north up" (`NorthLock`)
   no gesture turns it, and every drive runs north-up and flat.
+- Frame rate (`DriveFramePacer`): each step of the followed camera draws the whole map, so it steps at
+  `FPS` (60) on a faster screen, and at `FPS_SLOW` (30) once the picture has moved less than
+  `SLOW_PX` (45 px a second) for `SLOW_AFTER_S` (1 s), where a step is 1.5 px or less. The full rate
+  comes back at once at `SLOW_OUT` (1.3) times that. A warm phone (thermal status `MODERATE`,
+  `HeatCap.warm`) keeps the slow rate. How far the picture moves is the ground under the arrow plus
+  the top of the map's travel as the camera turns, zooms and tilts. The step is a whole number of
+  display frames and takes the full time since the last, so nothing slows down. Fingers on the map
+  and a map that has left the car get every display frame. On a Pixel 8 Pro's 120 Hz screen the map
+  drew 120 frames a second with its render thread 84 percent busy until the phone passed 39 C and
+  Android capped the clocks, then 59; Google Maps drew 59 throughout, at 26 percent of a core.
+  Dials: `driveFps`, `driveFpsSlow`, `driveSlowPx`.
 - A parked drive slows the loop to `NAV_IDLE_TICK_MS` (120 ms): 60 frames with nothing written
   and the arrow under 0.3 m/s, or, before the arrow engages, 60 frames in which nothing moved.
   The arrow's speed is 0 at a drive's end, so the next drive does not start on the last one's. A
@@ -5351,7 +5362,9 @@ lowest label (`MapLayerOrder.route`, 6.3 Draw order).
 - During a drive the route is a traversed full line, a far tail, a 3 km ahead window and a
   400 m cut piece (`ROUTE_CUT_LAYER`) on top. The split is geometry, with traffic spans
   remapped onto each piece: MapLibre bakes a `line-gradient` into 256 texels and has no line trim.
-- Per frame only paint changes: the cut piece's gradient carries the cut at 1.6 m per texel.
+- Per frame only paint changes: the cut piece's gradient carries the cut at 1.6 m per texel. It is
+  written again after `NAV_CUT_STEP_DP` (4 dp) of travel on screen, between 0.25 and 8 m, which the
+  arrow covers.
   Route geometry is never moved per frame or on a short timer. The cut is a ramp a little over
   a texel wide (`NAV_CUT_SOFT`, an `interpolate` on `line-progress`), not a hard `step`: a
   hard cut can only sit on a texel's edge, so it would move in 1.6 m jumps behind the arrow. The
@@ -7732,16 +7745,31 @@ disagree and nothing on the map shows it (flat building footprints never overlap
   Tiles MapLibre cached from the old file stay until its cache drops them.
 - The pmtiles path never cold-fetches a tile clamped two or more levels below the camera.
 - Past a GeoJSON source's maxzoom every overscaled tile lays out all of its parent tile's
-  features, so point sources set one. The route line sources set none. A point is placed on its
+  features, so a dense source goes deeper than a sparse one. A point is placed on its
   tile's grid, about 0.9 m at z12, so the location dot's source (`ME_SRC`) takes the full depth
   (z22): at z12 the moving dot stepped from grid point to grid point, 13 px at z19.
+- A GeoJSON source with a visible layer in its zoom range costs time on every frame, with data in it
+  or not: MapLibre works out its tiles in view, keeps an object for each and runs its layers over
+  them. Every zoom level crossed makes those tiles again, and each copies the list of every image in
+  the style twice. Vela keeps about forty such sources. On a Pixel 8 Pro in a drive, building the
+  frame's list of tiles and layers was 40 percent of the render thread's CPU and drawing 14, and
+  hiding any one group of labels saved 8 percent at most.
+- So a source with nothing in it is parked (`IdleSources`): its layers' maximum zoom goes under any
+  the map reaches, which MapLibre skips the source on, and comes back when the source is fed. A zoom
+  range is not a layout property, so neither lays a tile out. Every source is made with
+  `Style.addFedSource` and fed with `Style.feed`, which keep the count; `IdleSourcesTest` fails on
+  one made or fed another way. `IdleSources.settle` parks what a layer pass made and nothing fed.
+  Dial `idleSources`.
+- A source that holds little stops at z14 (`SPARSE_MAX_ZOOM`): the drive's view is a dozen z16 tiles
+  and two or three z14 ones. A z14 tile's grid is 0.23 m at 38 degrees, and a source's deepest tiles
+  are not simplified.
 
 | maxzoom | GeoJSON sources |
 | --- | --- |
 | 18 | ambient, markers, traffic controls, transit stops |
-| 16 | plate cameras, their clusters, speed cameras, transit line labels, custom-map shapes, the shape being drawn |
+| 16 | transit line labels, custom-map shapes, the shape being drawn |
 | 22 | me (the location dot, see above) |
-| 14 | accuracy disc, transit lines |
+| 14 | the route line and its pieces, other routes, turn arrows, street, exit and turn bubbles, route shields and time bubbles, stop numbers, the previewed turn, plate cameras, their clusters, speed cameras, an opened track, accuracy disc, transit lines |
 | 12 | parking, saved, Street View |
 
 - Every `setGeoJson` and `setProperties` is identity-gated by a `lastApplied` holder. Every such
@@ -12190,6 +12218,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `arriveNearM` | 25 (`NavEngine.ARRIVE_NEAR_M`) | 0 to 40 | remote+adb | `NavEngine.kt` | within this of the arrival in a straight line the straight-line arrivals count whatever the line does |
 | `arriveOffLineM` | 20 (`NavEngine.ARRIVE_OFF_LINE_M`) | 5 to 60 | remote+adb | `NavEngine.kt` | a car this far or more off the line has left it, and the straight-line arrivals count as before |
 | `arriveOnLine` | 1 | switch | remote+adb | `NavEngine.kt` | the straight-line arrivals wait for a car on a line that still turns before its end (`arriveDetourM`, `arriveNearM`, `arriveOffLineM`); 0 off |
+| `arrowInMap` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 draws the drive's flat arrow as an overlay over the map instead of in it (4.7, The arrow on the map); read once per map |
 | `bikeShareGroupsMin` | 10 | 5 to 120 | remote+adb | `OpenServiceDials.kt` | how long the bike-share systems found around the view or a trip are kept |
 | `bikeShareRefreshSec` | 60 | 30 to 600 | remote+adb | `OpenServiceDials.kt` | how often the bike-share stations around the view are asked again |
 | `browseZoom` | 15.5 | 12 to 18 | remote+adb | `VelaMapView.kt` | zoom of the launch fly-to, of Re-center with nothing open, and of a fly to a place with its sheet up |
@@ -12218,7 +12247,6 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `demoSpeedup` | 1 | above 1, else 1 | adb-only | `MapScreen.kt`, `NavController.kt` | runs Simulate driving this many times faster |
 | `departureTwins` | 1 | switch | remote+adb | `OpenServiceDials.kt` | a run two transit feeds list is one row on a station's board (8, Stops and boards); 0 lists each feed's copy |
 | `detailsCacheSec` | 900 | 60 to 86400 | remote+adb | `MapAskDials.kt` | how long a place's details (popular times) are reused |
-| `arrowInMap` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 draws the drive's flat arrow as an overlay over the map instead of in it (4.7, The arrow on the map); read once per map |
 | `devCommands` | 0 | switch | adb-only | `DevCommands.kt` | lets the adb developer commands answer and act (14.2, Developer commands) |
 | `directionsRerouteTries` | 1 | 1 to 3 | remote+adb | `DirectionsDials.kt` | Google directions tries on a reroute (urgent fetch) |
 | `directionsRetryMs` | 300 | 200 to 5000 | remote+adb | `DirectionsDials.kt` | backoff step: the wait before retry n is this times n, jittered by half |
@@ -12230,7 +12258,10 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveCameraMaxS` | 600 | 0 to 3600 | remote+adb | `DriveOptions.kt` | the most seconds a Drive options camera replan's pick may add over the fastest answer (4.4, Drive options) |
 | `driveCameraRank` | 1 | switch | remote+adb | `DriveOptions.kt` | a Drive options replan with Avoid cameras on leads with the answer past the fewest mapped cameras (4.4, Drive options); 0 keeps the router's order |
 | `driveCameraShare` | 0.25 | 0 to 1 | remote+adb | `DriveOptions.kt` | the most a Drive options camera replan's pick may add, as a share of the fastest answer's time; the lesser of this and `driveCameraMaxS` counts |
+| `driveFps` | 60 (`DriveFramePacer.FPS`) | 0 to 240, under 1 takes every display frame | remote+adb | `DriveFramePacer.kt` | steps a second of the followed drive camera (4.7, Nav camera) |
+| `driveFpsSlow` | 30 (`DriveFramePacer.FPS_SLOW`) | 15 to 240 | remote+adb | `DriveFramePacer.kt` | the same while the picture moves little or the phone is warm |
 | `drivenOfferAlways` | 0 | switch | adb-only | `NavController.kt` | offers to save the route driven after every drive, whether or not it left the planned one |
+| `driveSlowPx` | 45 (`DriveFramePacer.SLOW_PX`) | 0 to 200 | remote+adb | `DriveFramePacer.kt` | pixels a second under which the picture moves little |
 | `driveTurnView` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 keeps the drive camera in its city or fast-road view up to the turn (4.7, Nav camera); read every frame |
 | `driveWide` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 gives a drive the close zoom that follows the speed, the arrow at 72.5 percent and picture-in-picture at the full map's zoom (4.7, Nav camera); read every frame |
 | `driveZoomCity` | 16.05 (`ZOOM_CITY`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's city zoom; read every frame |
@@ -12263,6 +12294,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `gyroTraceAt` | unset | none | adb-only | `GyroTurn.kt` | the `elapsedRealtime` in ms at which the played trace's `t_ms` 0 falls; MockDrive sets it at a trip's first fix |
 | `headLeadS` | 0.3 | 0 to 2 | remote+adb | `VelaMapView.kt` | seconds ahead of the arrow its heading is taken. Read every 2 s |
 | `headWinMin` | 12 | 0 to 40 | remote+adb | `VelaMapView.kt` | meters either side of the arrow its heading's chord spans at least. Read every 2 s |
+| `idleSources` | 1 | switch | remote+adb | `IdleSources.kt` | 0 leaves map sources with nothing in them in every frame (6.3, MapLibre behavior) |
 | `interstateEye` | 1 | switch | remote+adb | `NavStrings.kt` | an Interstate is said with a stressed I ("eye 80") everywhere, and "toward" before one gets no comma (9.1); 0 says "I 80", and "Interstate 80" after a comma following "toward" |
 | `keepUpdating` | 1 | switch | remote+adb | `KeepUpdating.kt` | the "Keep Vela updating" notice and the "The update didn't install" message on a phone with Google's verifier (15, Keep Vela updating); 0 shows neither. The guide and the About row stay |
 | `keepUpdatingNotice` | unset | 1 on, 0 off; unset or below 0 follows the date | remote+adb | `KeepUpdating.kt` | the one-time "Keep Vela updating" notice on a phone with Google's verifier; unset, it shows from `keepUpdatingNoticeFrom` on (15, Keep Vela updating) |
@@ -12333,6 +12365,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `photoDatesRpc` | 1 | switch | remote+adb | `MapViewModel.kt` | 0 stops the request for a place's photo dates |
 | `photosCacheSec` | 21600 | 60 to 86400 | remote+adb | `MapAskDials.kt` | how long a place's photos are reused before a reopen asks again |
 | `pickedOnLine` | 1 | switch | remote+adb | `DirectionsDials.kt` | one of Google's other routes, picked or leading a drive's answer, is built on its own line as the top route is (4.2, `nameRoute`); 0 snaps the open router through it first |
+| `pinchFollow` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 zooms a followed drive about the fingers, with the camera standing still under them (4.7, Nav camera) |
 | `pinchStartInch` | 0.1 | 0.02 to 0.5 | remote+adb | `MapZoomGestures.kt` | span change, in inches, before a pinch zooms |
 | `placeDictionary` | 1 | switch | remote+adb | `PlaceDictionary.kt` | an English voice speaks with the app's place-name dictionary; 0 restores the voice's own. Read at voice load (9.1) |
 | `placeRetryMs` | 2500 | the wait 0 to 20 s | remote+adb | `MapViewModel.kt` | wait before a place load's second try |
@@ -12365,7 +12398,6 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `roadWidthScale` | 1 | 0 to 3 | remote+adb | `VelaMapView.kt` | scales road, route and alternate widths in meters; 0 leaves the base curves |
 | `routeIdDigits` | 5 (`ROUTE_ID_DIGITS`) | 0, or 5 to 12 | remote+adb | `RouteRef.kt` | a ref whose number runs to this many digits is a road's ID and no route: no shield, pill or spoken number (4.6); 0 turns the rule off |
 | `routeOutline` | 1 | switch, above 0 | remote+adb | `VelaMapView.kt` | route outlines; read at style load |
-| `pinchFollow` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 zooms a followed drive about the fingers, with the camera standing still under them (4.7, Nav camera) |
 | `searchRefusalHoldS` | 60 (`SearchRefusal.HOLD_S`) | 0 to 600 | remote+adb | `SearchRefusal.kt` | seconds after Google refuses a search that no search request goes to Google and the open search answers (5.6); 0 asks again at the next search |
 | `searchRefusals` | 1 | switch | remote+adb | `SearchRefusal.kt` | a search, suggestion or next page Google refuses (`GoogleRefusal`) is not asked again, starts the hold, and the open search answers (5.6); 0 reads a refusal as a failed reply |
 | `searchRefusalSim` | 0 | 1 to 3 | adb-only | `SearchRefusalSim.kt` | answers Google's search and autocomplete on the phone as a refusal and sends nothing: 1 HTTP 429, 2 the sorry page, 3 the consent wall (5.6) |
@@ -12551,7 +12583,8 @@ recomposition. Neither can be parallelized, so the rules send each less work.
   status drops or the drive ends. A hot phone was taking 13 to 25 seconds to render a voice
   line. Pixel 4a, demo drive in Davis, status forced with `cmd thermalservice override-status 3`:
   59 to 29 fps, and MapLibre's GL thread from about 58 to 30 percent of a core. The trip file
-  notes the cap (`map: capped at 30 fps, phone hot`) beside the `heat:` notes.
+  notes the cap (`map: capped at 30 fps, phone hot`) beside the `heat:` notes. From `MODERATE` up
+  the followed camera already steps at 30 (`DriveFramePacer`, section 4.7, Nav camera).
 - While nothing of the map can be seen the cap is `HeatCap.HIDDEN_MAX_FPS` (1) and the map's
   loops write nothing to it (section 4.7b, A hidden map).
 - `:app:generateBaselineProfile` (`baseline-profile.yml`) writes

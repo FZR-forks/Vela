@@ -493,6 +493,10 @@ signed file the app fetches at launch (SPEC 11).
   place is paint, and lands in the camera's own frame. A GeoJSON symbol updated per frame lands late
   at random. A Compose overlay projected from the camera is on another surface and can be a frame
   apart from the map; it is for what the map cannot draw.
+- A map source costs CPU on every frame and at every zoom level crossed, empty or not. Make a GeoJSON
+  source with `Style.addFedSource` and feed it with `Style.feed`, which take an empty one out of the
+  frame; fed any other way it stays out with its data in it. One that holds little gets
+  `SPARSE_MAX_ZOOM`. A new source needs a reason not to share one.
 - Route geometry is never moved per frame. The moving cut is a paint change on a short piece.
 - An `alpha` below 1 on a `graphicsLayer` renders offscreen. Use
   `CompositingStrategy.ModulateAlpha`.

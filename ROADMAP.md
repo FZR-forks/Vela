@@ -681,8 +681,13 @@ Each says what a check would look at. Take one off the list when it has been see
 - The zoom gestures and their fling during a drive (`MapZoomGestures`), and the map zooming about the
   arrow while the camera follows (`pinchFollows`, dial `pinchFollow`): seen on an emulator. Check on a
   phone that a pinch feels tied to the fingers.
-- The arrow drawn by the map (`DriveArrowLayer`, dial `arrowInMap`): unit tests and simulated drives
-  on an emulator. Check on a drive that the arrow keeps its look through a change of map look.
+- The arrow drawn by the map (`DriveArrowLayer`, dial `arrowInMap`) and the camera's frame rate
+  (`DriveFramePacer`, dials `driveFps`, `driveFpsSlow`): unit tests and simulated drives on an
+  emulator. Check on a drive that the change between 60 and 30 steps a second cannot be seen and that
+  the arrow keeps its look through a change of map look.
+- Map sources with nothing in them taken out of the frame (`IdleSources`, dial `idleSources`): seen
+  on an emulator. Check on a phone that search pins, saved places, drawings, transit lines, cameras
+  and the route all show when they should.
 - Zoom to the next turn heading-up (#1122): a far turn off to the side kept inside the screen's
   sides (`NavFraming.withSide`), checked in unit tests and a simulated drive on an emulator. Check
   on a drive with a far exit round a curve, and on the car screen. "Turn toward the next turn"

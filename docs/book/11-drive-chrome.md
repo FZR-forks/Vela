@@ -372,7 +372,8 @@ cut piece     NAV_CUT_M = 400 m under the arrow, slid forward about every 300 m
 The edge between driven and ahead is paint: the cut piece's `line-gradient`, which MapLibre bakes
 into 256 texels, 1.6 m each over 400 m. Per frame only that gradient changes. The cut is a ramp
 a little over a texel wide, so the edge glides from frame to frame; a hard edge can only sit on a
-texel's edge and would move behind the arrow in 1.6 m jumps. Moving geometry for
+texel's edge and would move behind the arrow in 1.6 m jumps. The gradient is written again once the
+arrow has moved 4 dp, which it covers. Moving geometry for
 the cut, even every 150 ms, drops a map frame each time and the whole map vibrates. A gradient
 over the whole route smears the cut across `routeLength / 256` meters.
 
@@ -494,6 +495,9 @@ Zoomed about the fingers, the map would carry the arrow off the screen. A pinch 
 The zoom gestures are Vela's own (`MapZoomGestures`): the fingers add to a pending zoom the camera
 takes a share of each frame, and a quick lift flings on like a list (SPEC 4.7, Nav camera). With
 "Smooth zoom" off in Settings > Map they are MapLibre's.
+The camera steps 60 times a second, and 30 while the picture hardly moves or the phone is warm
+(`DriveFramePacer`). Every step draws the whole map, and a 120 Hz screen would have it draw twice as
+often for a road that moves a third of a pixel a frame. Fingers on the map get every display frame.
 Pinching out flattens the camera, fully by zoom 12.5, and zooming back in past 15 tilts it
 again: tilted at 55 degrees, a view of a whole city reaches the horizon and stalled the map for
 up to a second on a Pixel 4a.
