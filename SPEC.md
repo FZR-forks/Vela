@@ -7399,7 +7399,9 @@ The engine is MapLibre Native Android 13.8.1, artifact `android-sdk-opengl`. The
 artifact is Vulkan since 13.0.0. From 13.8.0 it no longer checks every label of every loaded tile
 for damage each time it draws (`MLN_SYMBOL_GUARDS`). That was over half of its own time at z17: per
 picture of a pinch in San Francisco, on an emulator and with the graphics driver left out, the
-engine took 52% less at z17 and 33% less at z14 than 13.6.1. It also no longer rebuilds the fills'
+engine took 52% less at z17 and 33% less at z14 than 13.6.1. On a warm Pixel 8 Pro, pinched there
+between z13 and z17.7 with Traffic on, a build with it drew 28 and 29 pictures a second against 23
+and 24, two runs each. It also no longer rebuilds the fills'
 vertex data for each picture, and frees a tile's copy of what the graphics memory holds.
 
 ### 6.1 Basemap and fonts
