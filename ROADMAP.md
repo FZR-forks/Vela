@@ -683,8 +683,9 @@ Each says what a check would look at. Take one off the list when it has been see
   phone that a pinch feels tied to the fingers.
 - The even rate of a pinch, a drag and a fling on the browsed map, and the clock speed asked for
   them (`GesturePace`, dials `gestureFps`, `gestureShowMs`, `gestureBoostMs`): unit tests and an
-  emulator. Check on a phone how even the pictures come (`scripts/jitter`), with each dial at 0 and
-  at its default, and that the map does not lag the fingers.
+  emulator, and one warm Pixel 8 Pro with all of them at 0 and at their defaults. Check each dial by
+  itself, why the clocks rose in one of two runs only, a cool phone, and that the map does not lag
+  the fingers.
 - The arrow drawn by the map (`DriveArrowLayer`, dial `arrowInMap`) and the camera's frame rate
   (`DriveFramePacer`, `MapDrawGate`, dials `driveFps`, `driveFpsSlow`, `driveGate`, `driveShowMs`,
   `driveScreenHz`, `pinchFps`): unit tests and simulated drives on an emulator and a Pixel 8 Pro. Check
