@@ -59,6 +59,7 @@ internal class MapDrawGate {
 
     /** The longest wait, in ns; 0 lets every frame through. */
     @Volatile private var holdNs = 0L
+    private var stepNs = 0L
 
     /** Hangs the gate on [mapView]'s renderer. False when it has none that can be reached. */
     fun attach(mapView: MapView): Boolean = runCatching {
@@ -78,11 +79,12 @@ internal class MapDrawGate {
 
     /** The camera steps every [stepNs] from now on; 0 takes the gate away. */
     fun hold(stepNs: Long) {
+        this.stepNs = stepNs
+        if (stepNs == 0L && askedHz != 0f) askHz(0f)
         val ns = if (stepNs > 0L && AppTune.on("driveGate", true)) (stepNs * WAIT_STEPS).toLong() else 0L
         if (ns == holdNs) return
         holdNs = ns
         lock.withLock { opened.signalAll() }
-        if (ns == 0L) askHz(0f)
     }
 
     /** Asks the screen for [hz] while the map draws at a pace of its own; 0 takes that back. A hint: the
@@ -97,9 +99,10 @@ internal class MapDrawGate {
         }
     }
 
-    /** Reads the screen's timing, for the show times. On the main thread, about once a second. */
+    /** Reads the timing of a screen at [hz], for the show times, and asks it for the drive's rate. On the
+     *  main thread, about once a second while the camera is paced: a new surface has to be asked again. */
     fun readScreen(display: Display?, hz: Float) {
-        askHz(AppTune.value("driveScreenHz", 0.0).coerceIn(0.0, 240.0).toFloat())
+        if (stepNs > 0L) askHz(AppTune.value("driveScreenHz", SCREEN_HZ).coerceIn(0.0, 240.0).toFloat())
         refreshNs = (1e9 / hz).toLong()
         if (Build.VERSION.SDK_INT >= 33) {
             Choreographer.getInstance().postVsyncCallback { d ->
@@ -115,8 +118,8 @@ internal class MapDrawGate {
      *  the front of the queue runs right after that. */
     fun stepped(frameNs: Long) {
         if (holdNs == 0L) return
-        val lagNs = (AppTune.value("driveShowMs", SHOW_MS).coerceIn(0.0, 100.0) * 1e6).toLong()
-        val show = showAtNs(frameNs, phaseNs, refreshNs, lagNs)
+        val roomNs = (AppTune.value("driveShowMs", SHOW_MS).coerceIn(0.0, 100.0) * 1e6).toLong()
+        val show = showAtNs(frameNs, phaseNs, refreshNs, if (roomNs > 0L) stepNs + roomNs else 0L)
         val msg = Message.obtain(main) { open(show) }
         msg.isAsynchronous = true // a pending layout pass does not hold it
         main.sendMessageAtFrontOfQueue(msg)
@@ -160,10 +163,15 @@ internal class MapDrawGate {
         /** How many steps' time a frame waits for a camera that does not step. */
         const val WAIT_STEPS = 1.5
 
-        /** From a step to its picture on the screen, in ms: room for the step, a frame drawn at a low
-         *  clock (14 ms on a Pixel 8 Pro) and the compositor. A picture that is later is shown when it
-         *  is ready. */
-        const val SHOW_MS = 33.0
+        /** From a step to its picture on the screen: one step's time to draw it in, and this many ms for
+         *  the camera's own work and the compositor. The slower the steps, the lower the phone clocks
+         *  itself and the longer a frame takes (14 ms at 30 a second on a Pixel 8 Pro, 19 in a
+         *  picture-in-picture window). A picture that is later is shown when it is ready. */
+        const val SHOW_MS = 16.6
+
+        /** The refresh rate asked of the screen while the camera is paced. Every step is then a whole
+         *  refresh, and the app's own frame callbacks come half as often as at 120. */
+        const val SCREEN_HZ = 60.0
 
         /** No time of its own (`NATIVE_WINDOW_TIMESTAMP_AUTO`). */
         const val AT_ONCE = Long.MIN_VALUE
