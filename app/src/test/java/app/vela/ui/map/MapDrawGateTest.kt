@@ -75,4 +75,36 @@ class MapDrawGateTest {
         assertEquals(MapDrawGate.AT_ONCE, MapDrawGate.showAtNs(5L, 0L, 8_333_333L, 0L))
         assertEquals(MapDrawGate.AT_ONCE, MapDrawGate.showAtNs(5L, 0L, 0L, 33_000_000L))
     }
+
+    @Test fun `a gesture holds the frames too, and a drive's own pace goes before it`() {
+        val gate = MapDrawGate()
+        gate.holdHand(step)
+        gate.await()
+        val hand = ms { repeat(3) { gate.await() } }
+        assertTrue("$hand ms", hand in 170..400)
+        gate.hold(step / 10)
+        gate.await()
+        val drive = ms { repeat(3) { gate.await() } }
+        assertTrue("$drive ms", drive < 60)
+        gate.hold(0L)
+        gate.holdHand(0L)
+        assertTrue(ms { repeat(200) { gate.await() } } < 50)
+    }
+
+    @Test fun `only a frame that draws a step is timed`() {
+        val gate = MapDrawGate()
+        val took = ArrayList<Long>()
+        gate.drew = { took += it }
+        gate.holdHand(step)
+        gate.await() // no step yet: what follows is not a step's picture
+        gate.open()
+        gate.await()
+        assertEquals(0, took.size)
+        Thread.sleep(20)
+        gate.await()
+        assertEquals(1, took.size)
+        assertTrue("${took[0]}", took[0] in 19_000_000L..60_000_000L)
+        gate.await()
+        assertEquals(1, took.size)
+    }
 }

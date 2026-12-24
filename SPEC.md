@@ -4518,6 +4518,21 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
 - The camera moves by `MapLibreMap.setZoom`, which fires no camera idle. When a zoom and its fling
   end, one `moveCamera` of 1e-6 levels fires the move-started and idle pair, and `zoomSettling`
   marks that move as the user's so it neither drops the follow nor reads as a program's move.
+- The browsed map is drawn at an even rate under a gesture (`GesturePace`): from the first finger
+  down to the end of the fling the camera steps, and `MapDrawGate` draws one picture, every whole
+  number of display frames, as in a drive (Frame rate, below). The drag, turn and tilt MapLibre does
+  itself are drawn at the same steps. The rate is `FPS` (60, what Google Maps draws on a 120 Hz
+  Pixel 8 Pro). When three of the last 15 pictures take more than 0.95 of a step, a step gets one
+  display frame longer, up to `LONGEST_MS` (25 ms), and one shorter again once all but two take
+  under 0.75 of the shorter step. So a 120 Hz screen gets 60 or 40 pictures a second and a 60 Hz
+  screen always 60. Each is shown `HAND_SHOW_MS` (4 ms) and one step after its step. Drawn as fast
+  as it went, a pinch on that phone in San Francisco showed 47 pictures a second with 28% of them
+  one refresh after the last, 35% two, 17% three and 21% more. A camera that follows the car keeps
+  its own pace. Dials: `gestureFps`, `gestureShowMs`.
+- Android is told how long the map's render and main threads took for each such picture, and that
+  they have `TARGET_MS` (10 ms) (`GestureBoost`, `PerformanceHintManager`, from Android 12), so it
+  raises the clocks within the gesture. A pinch in a drive tells it too. Nothing is told outside a
+  gesture or by a warm phone (`HeatCap.warm`). Dial: `gestureBoostMs`.
 - A pinch and a turn work in one gesture (`isDisableRotateWhenScaling` and
   `isIncreaseScaleThresholdWhenRotating` off). MapLibre's defaults let whichever is recognized
   first shut the other out, and with the lower pinch speeds the pinch nearly always won, so
@@ -4535,7 +4550,7 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   the top of the map's travel as the camera turns, zooms and tilts. The step is a whole number of
   display frames and takes the full time since the last, so nothing slows down. A pinch that keeps
   following the car steps at `FPS_PINCH` (60), warm or not: at 120 it ran between 66 and 107 frames a
-  second on a Pixel 8 Pro. Other gestures and a map that has left the car get every display frame. On
+  second on a Pixel 8 Pro. A map that has left the car has the pace of any gesture. On
   a Pixel 8 Pro's 120 Hz screen the map
   drew 120 frames a second with its render thread 84 percent busy until the phone passed 39 C and
   Android capped the clocks, then 59; Google Maps drew 59 throughout, at 26 percent of a core.
@@ -12321,7 +12336,10 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `fitFlipDeg` | 60 (`StepFit.FLIP_DEG`) | 0 (off), else 30 to 179 | remote+adb | `StepFit.kt` | a bare turn with no bend its way, on a bend the other way this sharp within 20 m, takes the line's side instead of being dropped (4.2, Steps on the line); 0 turns it off |
 | `fixLead` | 1 | switch | remote+adb | `VelaMapView.kt` | carries each fix forward by its age along its course (`FixAge`); 0 takes it as it is |
 | `freeFusedOff` | 0 | switch | remote+adb | `FreeFused.kt` | 1 steers guidance by the fix as it came instead of FreeFused (4.6) |
+| `gestureBoostMs` | 10 (`GestureBoost.TARGET_MS`) | 0 to 100, 0 off | remote+adb | `GesturePace.kt` | ms Android is told a picture may take under a gesture, so it raises the clocks (4.7, Nav camera) |
 | `gestureDeclutter` | 0 | switch, not 0 | adb-only | `VelaMapView.kt` | brings back hiding the drive's labels during gestures, for A/B |
+| `gestureFps` | 60 (`GesturePacer.FPS`) | 0 to 240, under 1 leaves it to MapLibre | remote+adb | `GesturePace.kt` | pictures a second of the browsed map under a gesture and its fling (4.7, Nav camera) |
+| `gestureShowMs` | 4 (`MapDrawGate.HAND_SHOW_MS`) | 0 to 100, 0 shows each when it is ready | remote+adb | `MapDrawGate.kt` | ms over one step's time from a gesture's step to its picture on the screen (4.7, Nav camera) |
 | `googleArriveSide` | 1 | switch | remote+adb | `NavEngine.kt` | a route from Google's answer says the destination's side as Google's reply gives it, or none where it gives none (4.6, Guidance); 0 reads the pin as for the other routers |
 | `googleKeepSteps` | 1 | switch | remote+adb | `NamingDials.kt` | a keep or slight turn of Google's off onto another road needs a step where the line does not bend, in the exit's window (4.2, Stretches); 0 counts only Google's turns that bend 45 degrees |
 | `googleLatinAfterM` | 40 (`GoogleLatinNames.AFTER_M`) | 0 to 150 | remote+adb | `NamingDials.kt` | meters after a step along the line that Google's step naming its street in Latin letters may sit and still give it its Latin name (4.2, LineNamer) |
