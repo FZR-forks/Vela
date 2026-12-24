@@ -499,7 +499,11 @@ The camera steps 60 times a second, and 30 while the picture hardly moves or the
 (`DriveFramePacer`). Every step draws the whole map, and a 120 Hz screen would have it draw twice as
 often for a road that moves a third of a pixel a frame. MapLibre asks itself for the frames in between
 all the same, so its render thread is held after each one until the camera steps again (`MapDrawGate`).
+Each picture carries the time it is to be shown, 33 ms after its step, so the gaps between pictures are
+even although some take longer to draw than others.
 A pinch steps 60 times a second whatever the phone's temperature.
+A drive also leaves the land-use shading (shops, plazas, pitches, school grounds) off the map
+(`DriveGround`): a driver does not read it, and it was a tenth of a frame's work.
 Pinching out flattens the camera, fully by zoom 12.5, and zooming back in past 15 tilts it
 again: tilted at 55 degrees, a view of a whole city reaches the horizon and stalled the map for
 up to a second on a Pixel 4a.

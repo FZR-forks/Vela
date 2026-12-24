@@ -1,11 +1,20 @@
 package app.vela.ui.map
 
+import android.opengl.EGL14
+import android.opengl.EGLExt
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.Choreographer
+import android.view.Display
+import android.view.Surface
+import android.view.SurfaceView
 import app.vela.ui.AppTune
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.math.ceil
+import kotlin.math.max
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.renderer.MapRenderer
@@ -23,6 +32,10 @@ import org.maplibre.android.maps.renderer.MapRenderer
  * the frame and before it starts the next. MapLibre's cap (`setMaximumFps`) sleeps before the frame is
  * shown, and on a clock of its own, which drops a camera step now and then. A call that waits on the
  * render thread (a feature query) waits no longer than the gate does.
+ *
+ * A picture is shown a set time after the step it draws, not when it happens to be ready: the time a
+ * frame takes changes from one to the next, and a picture shown as soon as it is done comes one refresh
+ * early or late. The frame carries its time to the screen's compositor, which holds it until then.
  */
 internal class MapDrawGate {
     private val lock = ReentrantLock()
@@ -30,18 +43,36 @@ internal class MapDrawGate {
     private var steps = 0L
     private var drawn = 0L
     private var goNs = System.nanoTime()
+    private var stepShowNs = 0L
+
+    /** When the frame being drawn is to be shown, or [AT_ONCE]. The render thread's own. */
+    private var showNs = AT_ONCE
+    private var stamped = false
+
+    /** From a display frame's time to a moment the screen changes, in ns ([readScreen]). */
+    private var phaseNs = 0L
+    private var refreshNs = 0L
+
+    private var surfaceView: SurfaceView? = null
+    private var askedOf: Surface? = null
+    private var askedHz = 0f
 
     /** The longest wait, in ns; 0 lets every frame through. */
     @Volatile private var holdNs = 0L
 
     /** Hangs the gate on [mapView]'s renderer. False when it has none that can be reached. */
     fun attach(mapView: MapView): Boolean = runCatching {
+        surfaceView = (0 until mapView.childCount).firstNotNullOfOrNull { mapView.getChildAt(it) as? SurfaceView }
         // A private field, found by its type: the shrinker renames it.
         val field = MapView::class.java.declaredFields.first { MapRenderer::class.java.isAssignableFrom(it.type) }
         field.isAccessible = true
         val renderer = field.get(mapView) as MapRenderer
         val wait = Runnable { await() }
-        val afterFrame = MapLibreMap.OnFpsChangedListener { if (holdNs > 0L) renderer.queueEvent(wait) }
+        // Runs after the frame is drawn and before it is handed to the screen.
+        val afterFrame = MapLibreMap.OnFpsChangedListener {
+            stamp()
+            if (holdNs > 0L) renderer.queueEvent(wait)
+        }
         renderer.queueEvent(Runnable { renderer.setOnFpsChangedListener(afterFrame) })
     }.isSuccess
 
@@ -51,20 +82,49 @@ internal class MapDrawGate {
         if (ns == holdNs) return
         holdNs = ns
         lock.withLock { opened.signalAll() }
+        if (ns == 0L) askHz(0f)
     }
 
-    /** The camera has been moved, on the main thread. MapLibre hands the move to the render thread from
-     *  the main looper, after the callback that made it; a message at the front of the queue runs right
-     *  after that. */
-    fun stepped() {
+    /** Asks the screen for [hz] while the map draws at a pace of its own; 0 takes that back. A hint: the
+     *  system weighs it against the rest of the screen, and does not switch where that would flicker. */
+    private fun askHz(hz: Float) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val surface = surfaceView?.holder?.surface?.takeIf { it.isValid } ?: return
+        if (hz == askedHz && surface === askedOf) return
+        if (runCatching { surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }.isSuccess) {
+            askedHz = hz
+            askedOf = surface
+        }
+    }
+
+    /** Reads the screen's timing, for the show times. On the main thread, about once a second. */
+    fun readScreen(display: Display?, hz: Float) {
+        askHz(AppTune.value("driveScreenHz", 0.0).coerceIn(0.0, 240.0).toFloat())
+        refreshNs = (1e9 / hz).toLong()
+        if (Build.VERSION.SDK_INT >= 33) {
+            Choreographer.getInstance().postVsyncCallback { d ->
+                phaseNs = d.preferredFrameTimeline.expectedPresentationTimeNanos - d.frameTimeNanos
+            }
+        } else {
+            phaseNs = -(display?.appVsyncOffsetNanos ?: 0L)
+        }
+    }
+
+    /** The camera has been moved for the display frame of [frameNs], on the main thread. MapLibre hands
+     *  the move to the render thread from the main looper, after the callback that made it; a message at
+     *  the front of the queue runs right after that. */
+    fun stepped(frameNs: Long) {
         if (holdNs == 0L) return
-        val msg = Message.obtain(main, ::open)
+        val lagNs = (AppTune.value("driveShowMs", SHOW_MS).coerceIn(0.0, 100.0) * 1e6).toLong()
+        val show = showAtNs(frameNs, phaseNs, refreshNs, lagNs)
+        val msg = Message.obtain(main) { open(show) }
         msg.isAsynchronous = true // a pending layout pass does not hold it
         main.sendMessageAtFrontOfQueue(msg)
     }
 
-    fun open() = lock.withLock {
+    fun open(showAtNs: Long = AT_ONCE) = lock.withLock {
         steps++
+        stepShowNs = showAtNs
         opened.signalAll()
     }
 
@@ -80,13 +140,41 @@ internal class MapDrawGate {
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+        showNs = if (steps != drawn) stepShowNs else AT_ONCE
         drawn = steps
         goNs = System.nanoTime()
+    }
+
+    /** On the render thread: the time the frame just drawn is to be shown at. It stays set for every
+     *  later frame, so it is taken back when one has none. */
+    private fun stamp() {
+        val at = if (holdNs > 0L) showNs else AT_ONCE
+        if (at == AT_ONCE && !stamped) return
+        val surface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+        if (surface == null || surface == EGL14.EGL_NO_SURFACE) return
+        EGLExt.eglPresentationTimeANDROID(EGL14.eglGetCurrentDisplay(), surface, at)
+        stamped = at != AT_ONCE
     }
 
     companion object {
         /** How many steps' time a frame waits for a camera that does not step. */
         const val WAIT_STEPS = 1.5
+
+        /** From a step to its picture on the screen, in ms: room for the step, a frame drawn at a low
+         *  clock (14 ms on a Pixel 8 Pro) and the compositor. A picture that is later is shown when it
+         *  is ready. */
+        const val SHOW_MS = 33.0
+
+        /** No time of its own (`NATIVE_WINDOW_TIMESTAMP_AUTO`). */
+        const val AT_ONCE = Long.MIN_VALUE
+
+        /** The first moment the screen changes that is [lagNs] or more after [frameNs], less half a
+         *  refresh, so the picture is ready for that change whichever side of it the clocks fall. */
+        fun showAtNs(frameNs: Long, phaseNs: Long, refreshNs: Long, lagNs: Long): Long {
+            if (refreshNs <= 0L || lagNs <= 0L) return AT_ONCE
+            val frames = max(0.0, ceil((lagNs - phaseNs).toDouble() / refreshNs - 0.05)).toLong()
+            return frameNs + phaseNs + frames * refreshNs - refreshNs / 2
+        }
 
         private val main by lazy { Handler(Looper.getMainLooper()) }
     }
