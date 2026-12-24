@@ -1,9 +1,9 @@
 package org.maplibre.android.location
 
+import app.vela.ui.map.paintAtOnce
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
-import org.maplibre.android.style.layers.TransitionOptions
 
 /**
  * The drive's arrow drawn by the map itself, in MapLibre's location indicator layer (SPEC 4.7, The
@@ -19,13 +19,9 @@ import org.maplibre.android.style.layers.TransitionOptions
  */
 object DriveArrowLayer {
     /** The layer [id] at the top of [style], drawing nothing until [show]. */
-    fun create(id: String): org.maplibre.android.style.layers.Layer {
-        val now = TransitionOptions(0, 0, false)
-        return LocationIndicatorLayer(id).apply {
-            // Each value is the frame's own. MapLibre would ease it over 300 ms.
-            setLocationTransition(now)
-            setBearingTransition(now)
-            setBearingImageSizeTransition(now)
+    fun create(id: String): org.maplibre.android.style.layers.Layer =
+        LocationIndicatorLayer(id).apply {
+            paintAtOnce() // each value is the frame's own
             setProperties(
                 // 1 keeps the arrow one width at any tilt and wherever it is on screen, as the
                 // overlay did; 0 would shrink it toward the horizon.
@@ -34,7 +30,6 @@ object DriveArrowLayer {
                 PropertyFactory.visibility(Property.NONE),
             )
         }
-    }
 
     /** Draws [image] (a name on the style) at the point, [bearing] degrees from north, [size] times
      *  the image's own size. False when the style has no such layer. */

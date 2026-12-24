@@ -46,7 +46,7 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
 - "House numbers" sets how far out numbers show. "Fill missing buildings" draws buildings the map
   lacks.
 - A blue dot with a heading cone, or a wide circle when the fix is approximate.
-- When the phone runs hot during a drive, the map draws at 30 frames a second to leave room for
+- When the phone runs warm during a drive, the map draws at 30 frames a second to leave room for
   the voice.
 - Driving with no route, the map turns heading-up and shows your speed and the limit. "Turn the
   map as you drive" off keeps it north-up, and two-finger rotation still works. The dot sits on
@@ -203,6 +203,7 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
   distance, shields and lanes, and the "Then" tab its arrow, for more map. The voice still speaks
   every turn.
 - Pinching during a drive zooms the map about the arrow while it keeps following the car.
+- A drive's map is plain: roads, parks and water, without the shading for shops, schools and pitches.
 - The drive's map shows about a kilometer of road ahead in town and more on a fast road, and looks at
   the junction from above as you near a turn.
 - With a large display size or large text the turn card stays within a third of the screen, the
