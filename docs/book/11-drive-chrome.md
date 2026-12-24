@@ -495,8 +495,8 @@ Zoomed about the fingers, the map would carry the arrow off the screen. A pinch 
 The zoom gestures are Vela's own (`MapZoomGestures`): the fingers add to a pending zoom the camera
 takes a share of each frame, and a quick lift flings on like a list (SPEC 4.7, Nav camera). With
 "Smooth zoom" off in Settings > Map they are MapLibre's.
-The camera steps 60 times a second, and 30 while the picture hardly moves or the phone is warm
-(`DriveFramePacer`). Every step draws the whole map, and a 120 Hz screen would have it draw twice as
+The camera steps 60 times a second, and 30 while the picture hardly moves, the phone is warm or the map
+is a picture-in-picture window (`DriveFramePacer`). Every step draws the whole map, and a 120 Hz screen would have it draw twice as
 often for a road that moves a third of a pixel a frame. MapLibre asks itself for the frames in between
 all the same, so its render thread is held after each one until the camera steps again (`MapDrawGate`).
 Each picture carries the time it is to be shown, 33 ms after its step, so the gaps between pictures are
