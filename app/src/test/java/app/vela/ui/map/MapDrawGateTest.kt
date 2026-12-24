@@ -60,4 +60,19 @@ class MapDrawGateTest {
         renderer.join(2000)
         assertTrue(!renderer.isAlive)
     }
+
+    @Test fun `a picture is shown the same time after its step, whatever the screen's own clock`() {
+        val hz120 = 8_333_333L
+        for (phase in longArrayOf(0L, 1_000_000L, 4_000_000L, 20_000_000L, -2_000_000L, -8_000_000L)) {
+            val shown = MapDrawGate.showAtNs(1_000_000_000L, phase, hz120, 33_000_000L) - 1_000_000_000L
+            assertTrue("$phase: $shown", shown in 28_000_000L..38_000_000L)
+            assertEquals(phase.mod(hz120), (shown + hz120 / 2).mod(hz120))
+            assertEquals(2 * hz120, MapDrawGate.showAtNs(1_000_000_000L + 2 * hz120, phase, hz120, 33_000_000L) - 1_000_000_000L - shown)
+        }
+    }
+
+    @Test fun `with no lag or no known refresh a picture is shown when it is ready`() {
+        assertEquals(MapDrawGate.AT_ONCE, MapDrawGate.showAtNs(5L, 0L, 8_333_333L, 0L))
+        assertEquals(MapDrawGate.AT_ONCE, MapDrawGate.showAtNs(5L, 0L, 0L, 33_000_000L))
+    }
 }

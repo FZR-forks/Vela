@@ -2098,6 +2098,8 @@ fun VelaMapView(
             placesNavFuelOnly = driveLive && navDriveMode && !navTapPlaces
             applyOpenPlacesHidden(style)
         }
+        // Before the visibilities below, which lay the basemap's tiles out again.
+        runCatching { DriveGround.apply(style, driveLive && navDriveMode) }
         runCatching {
             (
                 listOf(
@@ -3726,6 +3728,7 @@ fun VelaMapView(
         var paceReadNs = 0L
         var paceHand = false
         var paceNs = 0L
+        var paceHz = 60f
         kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { drawGate.hold(0L) }
         // STANDING STILL COSTS NOTHING (issue #605, 2026-09-25): the loop used to redraw the map at
         // 60 fps whatever happened, so a route left up in a parked car held a core at ~93% and ran
@@ -3764,10 +3767,12 @@ fun VelaMapView(
                 if (hand != paceHand || now - paceReadNs > 1_000_000_000L) {
                     paceReadNs = now
                     paceHand = hand
-                    paceNs = navPuck.pacer.intervalNs(mapView.display?.refreshRate ?: 60f, HeatCap.warm, hand)
+                    paceHz = mapView.display?.refreshRate?.takeIf { it > 1f } ?: 60f
+                    drawGate.readScreen(mapView.display, paceHz)
+                    paceNs = navPuck.pacer.stepNs(paceHz, HeatCap.warm, hand)
                 }
                 drawGate.hold(paceNs)
-                if (now - lastNanos < paceNs) continue
+                if (!DriveFramePacer.due(now - lastNanos, paceNs, paceHz)) continue
             }
             // Two frame deltas: dtRaw (true wall-clock, for the PHYSICS — a janky 150 ms frame
             // must integrate 150 ms of travel, else the puck loses distance and lurches at each
@@ -4271,7 +4276,7 @@ fun VelaMapView(
                                 .build(),
                         ),
                     )
-                    drawGate.stepped()
+                    drawGate.stepped(now)
                     // SCREEN-SPACE PUCK (issue #251, "the puck itself moves", 2026-09-03). The
                     // arrow is a GeoJSON symbol: its per-frame source update goes through
                     // MapLibre's async workers while the camera move above is synchronous, so

@@ -27,14 +27,14 @@ internal class DriveFramePacer {
         }
     }
 
-    /** The least time between two steps on a [hz] screen, in ns; 0 takes every display frame. [hand]: a
-     *  pinch zooms the followed map. */
-    fun intervalNs(hz: Float, warm: Boolean, hand: Boolean = false): Long {
-        if (hand) return AppTune.value("pinchFps", FPS_PINCH).coerceIn(0.0, 240.0).let { if (it < 1.0) 0L else intervalNs(hz, it) }
+    /** The time from one step to the next on a [hz] screen, in ns; 0 takes every display frame. [hand]:
+     *  a pinch zooms the followed map. */
+    fun stepNs(hz: Float, warm: Boolean, hand: Boolean = false): Long {
+        if (hand) return stepNs(hz, AppTune.value("pinchFps", FPS_PINCH).coerceIn(0.0, 240.0))
         val full = AppTune.value("driveFps", FPS).coerceIn(0.0, 240.0)
         if (full < 1.0) return 0L
         val fps = if (slow || warm) minOf(full, AppTune.value("driveFpsSlow", FPS_SLOW).coerceIn(15.0, 240.0)) else full
-        return intervalNs(hz, fps)
+        return stepNs(hz, fps)
     }
 
     fun reset() {
@@ -57,12 +57,12 @@ internal class DriveFramePacer {
         const val SLOW_OUT = 1.3
         const val SLOW_AFTER_S = 1.0
 
-        /** Whole display frames per step, rounded so the rate is never under [fps]; the wait ends half
-         *  a frame early, so a frame that comes a little soon still counts. */
-        fun intervalNs(hz: Float, fps: Double): Long {
-            if (hz <= 0f || fps <= 0.0) return 0L
-            val frames = max(1.0, floor(hz / fps + 0.05))
-            return if (frames < 2.0) 0L else ((frames - 0.5) * 1e9 / hz).toLong()
-        }
+        /** Whole display frames, rounded so the rate is never under [fps]. */
+        fun stepNs(hz: Float, fps: Double): Long =
+            if (hz <= 0f || fps < 1.0) 0L else (max(1.0, floor(hz / fps + 0.05)) * 1e9 / hz).toLong()
+
+        /** Whether a step of [stepNs] is due [sinceNs] after the last on a [hz] screen. The wait ends half
+         *  a display frame early, so one that comes a little soon still counts. */
+        fun due(sinceNs: Long, stepNs: Long, hz: Float): Boolean = sinceNs >= stepNs - (0.5e9 / hz).toLong()
     }
 }
