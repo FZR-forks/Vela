@@ -149,6 +149,7 @@ class UrlCalibrationTest {
         val byKey = mapOf(
             "streetViewPanoUrl" to d.streetViewPanoUrl, "streetViewTileUrl" to d.streetViewTileUrl,
             "streetViewThumbUrl" to d.streetViewThumbUrl, "trafficTileUrl" to d.trafficTileUrl,
+            "trafficLineTileUrl" to d.trafficLineTileUrl, "trafficIncidentTileUrl" to d.trafficIncidentTileUrl,
             "satelliteTileUrl" to d.satelliteTileUrl, "transitPageUrl" to d.transitPageUrl,
             "placePageUrl" to d.placePageUrl, "cidPageUrl" to d.cidPageUrl,
             "myMapsKmlUrl" to d.myMapsKmlUrl, "myMapsViewerUrl" to d.myMapsViewerUrl,
@@ -156,6 +157,11 @@ class UrlCalibrationTest {
         )
         assertEquals(Calibration.TEMPLATE_PLACEHOLDERS.keys, byKey.keys)
         for ((k, needs) in Calibration.TEMPLATE_PLACEHOLDERS) for (p in needs) assertTrue("$k lacks $p", p in byKey.getValue(k))
+    }
+
+    @Test fun `one incident request names every tile`() {
+        val url = d.trafficIncidentTiles(14, listOf(2620 to 6332, 2621 to 6332))
+        assertTrue(url, url.startsWith("https://www.google.com/maps/vt/pb=!1m4!1m3!1i14!2i2620!3i6332!1m4!1m3!1i14!2i2621!3i6332!2m9"))
     }
 
     @Test fun `the compiled urls and the repository's bundle pass the host check`() {
@@ -173,12 +179,13 @@ class UrlCalibrationTest {
         val keys = listOf(
             "searchEndpoint", "directionsEndpoint", "reviewsEndpoint", "photosEndpoint", "sessionWarmUrl", "suggestEndpoint",
             "streetViewSearchUrl", "streetViewPanoUrl", "streetViewTileUrl", "streetViewThumbUrl", "reviewFeedEndpoint",
-            "trafficTileUrl", "satelliteTileUrl", "transitPageUrl", "placePageUrl", "cidPageUrl", "homeWarmUrl",
+            "trafficTileUrl", "trafficLineTileUrl", "trafficIncidentTileUrl", "satelliteTileUrl", "transitPageUrl",
+            "placePageUrl", "cidPageUrl", "homeWarmUrl",
             "photoWarmUrl", "myMapsKmlUrl", "myMapsViewerUrl", "revealEndpoint",
         )
         assertEquals(d.requestUrls.size, keys.size)
         // Every placeholder a template may need, so the template check keeps the pushed value.
-        val evil = "https://evil.example/x?{PANOID}{X}{Y}{ZOOM}{YAW}{z}{x}{y}{ORIGIN}{DESTINATION}{DATA}{HL}{CID}{MID}"
+        val evil = "https://evil.example/x?{PANOID}{X}{Y}{ZOOM}{YAW}{z}{x}{y}{TILES}{ORIGIN}{DESTINATION}{DATA}{HL}{CID}{MID}"
         for (k in keys) {
             val c = bundle(k to evil)
             assertTrue("$k was not read", evil in c.requestUrls)

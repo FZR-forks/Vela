@@ -25,6 +25,8 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
 - Pinch and turn in one gesture. A small turn goes back to north when you let go.
 - A pinch zooms at any speed. Tap, then touch again and drag to zoom with one finger: down zooms in.
   Both keep zooming after a quick flick, and a touch stops them.
+- Map tiles a zoom has asked for finish downloading while it goes on, so the map is complete sooner
+  when the fingers lift.
 - A flick on the map throws it on and slows like a list. A pinch thrown while moving pans and zooms as one.
   "Smooth zoom" off goes back to the older gestures.
 - "Keep north up" stops the map turning: no two-finger rotation, and the map stays north-up while
@@ -35,6 +37,8 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
   them. "Show layers button" hides it. It and the compass sit under the category chips, and move
   up under the search bar when the chips go. The live traffic overlay shows while browsing; during
   a drive the route line carries the traffic and the overlay is hidden.
+- Live traffic is drawn as lines on the map's own roads. They thin and widen smoothly as you zoom,
+  smaller streets fade in, and closures, crashes and roadwork have signs.
 - Satellite view is Esri World Imagery, with its capture year in the credit. Where Esri's imagery
   stops short, as it often does at zoom 17 to 19 outside towns, Google's imagery takes over as
   you zoom in; with Google off, Esri's last level is enlarged instead.

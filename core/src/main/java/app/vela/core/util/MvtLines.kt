@@ -16,22 +16,38 @@ import kotlin.math.sinh
 object MvtLines {
     class Line(val props: Map<String, String>, val points: List<LatLng>)
 
+    /** A line in the tile's own units, [extent] to a side: `x0, y0, x1, y1, ...`. */
+    class Raw(val props: Map<String, String>, val xy: IntArray, val extent: Int)
+
     fun decode(raw: ByteArray, z: Int, x: Int, y: Int, layer: String): List<Line> {
+        val n = (1 shl z).toDouble()
+        fun toLatLng(gx: Int, gy: Int, extent: Int): LatLng {
+            val lng = (x + gx.toDouble() / extent) / n * 360.0 - 180.0
+            val my = PI * (1 - 2 * (y + gy.toDouble() / extent) / n)
+            return LatLng(Math.toDegrees(atan(sinh(my))), lng)
+        }
+        return decodeRaw(raw, layer).map { r ->
+            Line(r.props, List(r.xy.size / 2) { toLatLng(r.xy[2 * it], r.xy[2 * it + 1], r.extent) })
+        }
+    }
+
+    /** The lines of [layer] as the tile holds them, for work in the tile's own grid. */
+    fun decodeRaw(raw: ByteArray, layer: String): List<Raw> {
         val b = if (raw.size > 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte())
             GZIPInputStream(ByteArrayInputStream(raw)).use { it.readBytes() } else raw
-        val out = ArrayList<Line>()
+        val out = ArrayList<Raw>()
         val tile = Pb(b, 0, b.size)
         while (tile.more()) {
             val (field, wire) = tile.key()
             if (field == 3 && wire == 2) {
                 val (s, e) = tile.lenRange()
-                readLayer(b, s, e, z, x, y, layer, out)
+                readLayer(b, s, e, layer, out)
             } else tile.skip(wire)
         }
         return out
     }
 
-    private fun readLayer(b: ByteArray, s: Int, e: Int, z: Int, x: Int, y: Int, want: String, out: MutableList<Line>) {
+    private fun readLayer(b: ByteArray, s: Int, e: Int, want: String, out: MutableList<Raw>) {
         var name = ""
         val features = ArrayList<IntRange>()
         val keys = ArrayList<String>()
@@ -50,12 +66,6 @@ object MvtLines {
             }
         }
         if (name != want) return
-        val n = (1 shl z).toDouble()
-        fun toLatLng(gx: Int, gy: Int): LatLng {
-            val lng = (x + gx.toDouble() / extent) / n * 360.0 - 180.0
-            val my = PI * (1 - 2 * (y + gy.toDouble() / extent) / n)
-            return LatLng(Math.toDegrees(atan(sinh(my))), lng)
-        }
         for (range in features) {
             val f = Pb(b, range.first, range.last + 1)
             var tags = IntArray(0)
@@ -80,19 +90,22 @@ object MvtLines {
             }
             // Geometry commands: MoveTo (1) starts a part, LineTo (2) extends it; zigzag deltas.
             var cx = 0; var cy = 0; var gi = 0
-            var part = ArrayList<LatLng>()
+            var part = IntArray(16)
+            var n = 0
+            fun close() { if (n >= 4) out += Raw(props, part.copyOf(n), extent); n = 0 }
             while (gi < geom.size) {
                 val cmd = geom[gi] and 7; val count = geom[gi] ushr 3; gi++
                 if (cmd != 1 && cmd != 2) continue
                 var k = 0
                 while (k < count && gi + 1 < geom.size) {
                     cx += zigzag(geom[gi]); cy += zigzag(geom[gi + 1]); gi += 2
-                    if (cmd == 1) { if (part.size >= 2) out += Line(props, part); part = ArrayList() }
-                    part += toLatLng(cx, cy)
+                    if (cmd == 1) close()
+                    if (n + 2 > part.size) part = part.copyOf(part.size * 2)
+                    part[n++] = cx; part[n++] = cy
                     k++
                 }
             }
-            if (part.size >= 2) out += Line(props, part)
+            close()
         }
     }
 
