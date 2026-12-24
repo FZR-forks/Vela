@@ -581,7 +581,7 @@ background priority were each tried there and gained nothing.
 A drive also hides the basemap's road numbers, which every numbered road in view carried, the
 other carriageway's too. The road you drive gets its own shield on the line instead: 350 m into
 each numbered stretch of 900 m or more, then every 1,600 m, none within 300 m of the stretch's end.
-3D buildings, the traffic raster and the transit line accent are off, and trails, bike routes and
+3D buildings, the traffic layer and the transit line accent are off, and trails, bike routes and
 minor place labels go with them. Far tiles that the tilted camera loads at lower detail keep
 their houses: the buildings take tiles from zoom 14 in a drive and fade in from camera zoom 15.5
 to 16. At their usual minimum of 16 they came and went a tile at a time ahead of the car, and a

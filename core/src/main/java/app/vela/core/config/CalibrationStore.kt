@@ -248,6 +248,8 @@ class CalibrationStore @Inject constructor(
                 streetViewThumbUrl = template("streetViewThumbUrl", d.streetViewThumbUrl),
                 reviewFeedEndpoint = str("reviewFeedEndpoint", d.reviewFeedEndpoint),
                 trafficTileUrl = template("trafficTileUrl", d.trafficTileUrl),
+                trafficLineTileUrl = template("trafficLineTileUrl", d.trafficLineTileUrl),
+                trafficIncidentTileUrl = template("trafficIncidentTileUrl", d.trafficIncidentTileUrl),
                 satelliteTileUrl = template("satelliteTileUrl", d.satelliteTileUrl),
                 transitPageUrl = template("transitPageUrl", d.transitPageUrl),
                 placePageUrl = template("placePageUrl", d.placePageUrl),
