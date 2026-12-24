@@ -24,7 +24,7 @@ clean(){
   say "clean: $n test copies left"
 }
 trap clean EXIT; trap 'exit 1' INT TERM
-heat(){ adb shell "dumpsys thermalservice | grep -m1 'Thermal Status'; dumpsys battery | grep temperature" | tr -d '\r' | tr '\n' ' '; }
+heat(){ adb shell "dumpsys thermalservice | grep -m1 'Thermal Status'; dumpsys battery | grep temperature; cat /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq 2>/dev/null | sort -n | uniq | sed 's/^/max /'" | tr -d '\r' | tr '\n' ' '; }
 ui(){ adb shell "uiautomator dump /data/local/tmp/vk-ui.xml" >/dev/null 2>&1; adb shell cat /data/local/tmp/vk-ui.xml; }
 at(){ ui | grep -oE "(text|content-desc)=\"$1\"[^>]*bounds=\"[^\"]*\"" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | sed -n 1p | tr -c '0-9\n' ' ' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}'; }
 APP=
