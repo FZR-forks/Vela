@@ -3733,6 +3733,7 @@ fun VelaMapView(
         // been written for a second the loop checks 8 times a second instead of every frame. Any
         // movement brings it straight back to full rate.
         val lastCamWrite = DoubleArray(9) { Double.NaN }
+        val parkTilt = doubleArrayOf(Double.NaN, Double.NaN) // before the arrow engages: the tilt last asked for, and got
         var idleFrames = 0
         val detachedCam = DoubleArray(5) { Double.NaN } // live camera last frame, while detached
         val detachedMovedMs = longArrayOf(0L) // when the detached camera last moved (a gesture)
@@ -4639,8 +4640,13 @@ fun VelaMapView(
                 ) {
                     val want = if (navNorthUpHolder.value) 0.0
                         else 55.0 * (1.0 - kotlin.math.exp(-(nowMs - navStartCutMs[0]) / 1000.0 / NAV_START_TILT_TAU_S))
-                    if (kotlin.math.abs(cam.cameraPosition.tilt - want) > 0.05) {
+                    // MapLibre holds the pitch under a ceiling (SPEC 4.7, Tilt). Asking again for what it
+                    // already answered with less would draw a parked car's map on every frame.
+                    val has = cam.cameraPosition.tilt
+                    val answered = kotlin.math.abs(want - parkTilt[0]) < 0.05 && kotlin.math.abs(has - parkTilt[1]) < 0.05
+                    if (kotlin.math.abs(has - want) > 0.05 && !answered) {
                         cam.moveCamera(CameraUpdateFactory.tiltTo(want))
+                        parkTilt[0] = want; parkTilt[1] = cam.cameraPosition.tilt
                         idleFrames = 0
                     }
                 }

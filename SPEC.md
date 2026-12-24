@@ -5066,7 +5066,9 @@ Frame rates are a Pixel 4a on a demo drive, per second from Start.
   building overlay) and restores them in its effect's `finally`. Major road names, shields,
   the route and the destination stay.
 - Before the puck engages, the loop still eases the opening tilt, waiting out a pre-engage
-  re-point flight (`preEngageAnimUntil`, 600 ms).
+  re-point flight (`preEngageAnimUntil`, 600 ms). It asks once for a tilt: MapLibre holds the pitch
+  under a ceiling (Tilt, above), and asking again for what it answered with less drew the map of a car
+  waiting off the road on every frame.
 - `placesNavHold` hides the places icon layers for `NAV_PLACES_HOLD_MS` (7 s) from the start of
   a driving trip, so their sources request no tiles: seconds 4 to 6 ran 16/7/23 fps shown and
   29/45/50 hidden. A style reload mid-hold rebuilds through `applyOpenPlacesHidden`.
