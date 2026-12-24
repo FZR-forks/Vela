@@ -8461,6 +8461,31 @@ request for an OpenFreeMap tile from an installed region file when the file is b
 inside that region's polygon. The shipped polygons are simplified to about 5 km, which the pad
 absorbs. Border tiles, shallow bakes and the world file stream.
 
+#### Tile downloads during a zoom
+
+MapLibre cancels every tile request it is still waiting for each time the zoom crosses a whole
+level, and past an archive's last level it asks for the same address again. `offline/TileKeeper`
+is the first interceptor in MapLibre's HTTP client and keeps such a download going.
+
+- It takes a GET whose path ends in `/z/x/y` and `pbf`, `png`, `jpg` or `webp`, with no `Range`,
+  `If-None-Match` or `If-Modified-Since` header. Everything else passes through.
+- The download runs on a second client (`TileKeeper.inner`), which carries the other hooks:
+  `LocalBasemapTiles`, `StreamedPmtiles`, `NetHealth`, `NetCount`, `ReleaseRedirects`. Both allow
+  20 requests a host. A second request for an address joins the download under way.
+- Canceling a request ends the wait and not the download. At most 10 downloads run with nobody
+  waiting, 3 with Low data mode, 0 with the dial `tileKeeper` at 0. Past that the oldest is
+  canceled.
+- A finished tile nobody waited for is held for the next request, once, for 60 s (`HOLD_MS`) and
+  up to 8 MB in all, 2 MB on a low-memory phone (`HOLD_BYTES`). A tile that was delivered is in
+  MapLibre's own store and is not held. `MemoryPressure` lets go of all of them.
+- `setprop log.tag.VelaTiles DEBUG` prints one line a download: its level, host, size, time, how
+  many requests waited and how many downloads run with none. Never its address.
+
+Two quick pinches from zoom 12.6 to 17 over cities not seen before, on an emulator whose network
+adds 250 ms: the map stopped changing a median 0.4 s after the fingers lifted (15 cities), and
+1.1 s with the keeper off (8). 12 to 17 of about 100 downloads were canceled, and 37 to 40 with
+it off. In one of the 15 every source stood still for 6 s.
+
 #### Basemap, offline
 
 Offline here is `offline || !isValidated()`: a network that never reached the internet counts
@@ -12346,6 +12371,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `takeoutGapMs` | 400 | 250 to 5000 | remote+adb | `MapAskDials.kt` | gap between two Google lookups of a Takeout import |
 | `tileGoogleKeepClearM` | 150 (`LineNamer.GOOGLE_KEEP_CLEAR_M`) | 30 to 400 | remote+adb | `NamingDials.kt` | meters from every other step of the tiles such a keep must be |
 | `tileGoogleKeeps` | 1 | switch | remote+adb | `NamingDials.kt` | the tiles say Google's keep or slight turn where one highway hands over to another with no link road and too little bend for a turn (4.2, LineNamer); 0 leaves such a split unsaid |
+| `tileKeeper` | 1 | switch | remote+adb | `TileKeeper.kt` | a tile download MapLibre drops as the zoom crosses a level runs on for the next request (Tile downloads during a zoom); 0 cancels it with the request |
 | `towardJoin` | 1 | switch | remote+adb | `SpeechText.kt` | 1 keeps the comma before "toward" inside the neural voice's phrase; 0 makes "toward ..." a phrase of its own (9.1) |
 | `trafficHeavyDelaySec` | 300 (`TrafficGrade.HEAVY_DELAY_S`) | 0 to 1800, not under `trafficModerateDelaySec` | remote+adb | `TrafficGrade.kt` | seconds a route's traffic must add, beside over 1.4 times its typical time, for a red time and "heavy traffic" (4.2, Traffic grade) |
 | `trafficHoldM` | 1500 (`TrafficHold.NEAR_M`) | 0 to 5000 | remote+adb | `RecheckDials.kt` | how far ahead of the car a re-check's traffic is held instead of replaced (4.6); 0 turns the hold off |
