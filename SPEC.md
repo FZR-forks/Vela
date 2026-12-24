@@ -12271,8 +12271,8 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveCameraShare` | 0.25 | 0 to 1 | remote+adb | `DriveOptions.kt` | the most a Drive options camera replan's pick may add, as a share of the fastest answer's time; the lesser of this and `driveCameraMaxS` counts |
 | `driveFps` | 60 (`DriveFramePacer.FPS`) | 0 to 240, under 1 takes every display frame | remote+adb | `DriveFramePacer.kt` | steps a second of the followed drive camera (4.7, Nav camera) |
 | `driveFpsSlow` | 30 (`DriveFramePacer.FPS_SLOW`) | 15 to 240 | remote+adb | `DriveFramePacer.kt` | the same while the picture moves little or the phone is warm |
-| `drivenOfferAlways` | 0 | switch | adb-only | `NavController.kt` | offers to save the route driven after every drive, whether or not it left the planned one |
 | `driveGate` | 1 | 0, 1 | remote+adb | `MapDrawGate.kt` | the map draws once per step of the followed drive camera (4.7, Nav camera) |
+| `drivenOfferAlways` | 0 | switch | adb-only | `NavController.kt` | offers to save the route driven after every drive, whether or not it left the planned one |
 | `driveSlowPx` | 45 (`DriveFramePacer.SLOW_PX`) | 0 to 200 | remote+adb | `DriveFramePacer.kt` | pixels a second under which the picture moves little |
 | `driveTurnView` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 keeps the drive camera in its city or fast-road view up to the turn (4.7, Nav camera); read every frame |
 | `driveWide` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 gives a drive the close zoom that follows the speed, the arrow at 72.5 percent and picture-in-picture at the full map's zoom (4.7, Nav camera); read every frame |
