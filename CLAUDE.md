@@ -499,6 +499,8 @@ signed file the app fetches at launch (SPEC 11).
   `SPARSE_MAX_ZOOM`. A new source needs a reason not to share one.
 - A map drawn less often than the screen refreshes needs `MapDrawGate`. While the camera moves MapLibre
   asks itself for every display frame, however rarely the app moves it.
+- A layer painted on every drive step calls `Layer.paintAtOnce` when it is made. Without it each paint
+  stacks a 300 ms ease of all the layer's properties on the ones still running.
 - Route geometry is never moved per frame. The moving cut is a paint change on a short piece.
 - An `alpha` below 1 on a `graphicsLayer` renders offscreen. Use
   `CompositingStrategy.ModulateAlpha`.

@@ -3813,6 +3813,7 @@ fun VelaMapView(
         var buffersReset = true
         var lastNanos = 0L
         var paceReadNs = 0L
+        var paceHand = false
         var paceNs = 0L
         kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { drawGate.hold(0L) }
         // STANDING STILL COSTS NOTHING (issue #605, 2026-09-25): the loop used to redraw the map at
@@ -3842,13 +3843,17 @@ fun VelaMapView(
             // whether anything moved decides.
             if (idleFrames > 60 && (!navPuck.engaged || navPuck.speed < 0.3)) kotlinx.coroutines.delay(NAV_IDLE_TICK_MS)
             val now = withFrameNanos { it }
-            // The followed camera steps at its own rate, not the screen's (DriveFramePacer). The step
-            // that comes takes the whole time since the last, so nothing below slows down.
-            val paced = lastNanos != 0L && navPuck.engaged && navFollowingHolder.value && !scaling[0] && !shoving[0] && !twoDown[0]
+            // The followed camera steps at its own rate, not the screen's (DriveFramePacer), under a
+            // pinch too. The step that comes takes the whole time since the last, so nothing below
+            // slows down.
+            val hand = pinchFollows[0]
+            val paced = lastNanos != 0L && navPuck.engaged && navFollowingHolder.value && !shoving[0] &&
+                (hand || (!scaling[0] && !twoDown[0]))
             if (!paced) drawGate.hold(0L) else {
-                if (now - paceReadNs > 1_000_000_000L) {
+                if (hand != paceHand || now - paceReadNs > 1_000_000_000L) {
                     paceReadNs = now
-                    paceNs = navPuck.pacer.intervalNs(mapView.display?.refreshRate ?: 60f, HeatCap.warm)
+                    paceHand = hand
+                    paceNs = navPuck.pacer.intervalNs(mapView.display?.refreshRate ?: 60f, HeatCap.warm, hand)
                 }
                 drawGate.hold(paceNs)
                 if (now - lastNanos < paceNs) continue
@@ -7079,7 +7084,7 @@ private fun ensureLayers(style: Style, painted: Boolean) {
         // while the other copy hides at once, so every swap dipped and faded the route back in
         // (user 2026-10-02): no transition on any of the six.
         for (id in arrayOf(ROUTE_CUT_LAYER, ROUTE_CUT_LAYER_B, ROUTE_AHEAD_LAYER, ROUTE_AHEAD_LAYER_B, ROUTE_TAIL_LAYER, ROUTE_TAIL_LAYER_B)) {
-            (style.getLayer(id) as? LineLayer)?.lineOpacityTransition = org.maplibre.android.style.layers.TransitionOptions(0, 0)
+            style.getLayer(id)?.paintAtOnce()
         }
         // The outlines, one per piece on the piece's own source, all BELOW the lowest piece so an
         // outline's round cap never draws across another piece's fill. Each starts like its piece.
@@ -7095,7 +7100,7 @@ private fun ensureLayers(style: Style, painted: Boolean) {
                 PropertyFactory.lineGradient(routeOutlineGradient(0f, false)),
                 PropertyFactory.visibility(fill.visibility.value ?: Property.VISIBLE),
             )
-            ol.lineOpacityTransition = org.maplibre.android.style.layers.TransitionOptions(0, 0)
+            ol.paintAtOnce()
             style.addLayerBelow(ol, ROUTE_LAYER)
         }
     }
@@ -8982,7 +8987,7 @@ private fun ensureTurnArrows(style: Style, arrows: List<app.vela.core.nav.TurnAr
             PropertyFactory.lineWidth(width),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
             PropertyFactory.visibility(if (near) Property.NONE else Property.VISIBLE),
-        ).apply { minZoom = 14f }
+        ).apply { minZoom = 14f; if (near) paintAtOnce() }
         val padDp = TURN_ARROW_HEAD_PAD_DP + turnArrowHeadEdgeDp()
         fun head(id: String, img: String, src: String = TURN_ARROW_SRC, near: Boolean = false) = SymbolLayer(id, src)
             .withFilter(Expression.eq(Expression.get("head"), Expression.literal(true)))

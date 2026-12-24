@@ -4550,11 +4550,13 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   comes back at once at `SLOW_OUT` (1.3) times that. A warm phone (thermal status `MODERATE`,
   `HeatCap.warm`) keeps the slow rate. How far the picture moves is the ground under the arrow plus
   the top of the map's travel as the camera turns, zooms and tilts. The step is a whole number of
-  display frames and takes the full time since the last, so nothing slows down. Fingers on the map
-  and a map that has left the car get every display frame. On a Pixel 8 Pro's 120 Hz screen the map
+  display frames and takes the full time since the last, so nothing slows down. A pinch that keeps
+  following the car steps at `FPS_PINCH` (60), warm or not: at 120 it ran between 66 and 107 frames a
+  second on a Pixel 8 Pro. Other gestures and a map that has left the car get every display frame. On
+  a Pixel 8 Pro's 120 Hz screen the map
   drew 120 frames a second with its render thread 84 percent busy until the phone passed 39 C and
   Android capped the clocks, then 59; Google Maps drew 59 throughout, at 26 percent of a core.
-  Dials: `driveFps`, `driveFpsSlow`, `driveSlowPx`.
+  Dials: `driveFps`, `driveFpsSlow`, `driveSlowPx`, `pinchFps`.
 - One picture per step (`MapDrawGate`, dial `driveGate`): MapLibre asks itself for another frame after
   every frame that did not place the labels again (`PlacementController`, stale until the next placement,
   300 ms), with or without labels on the map, and for 300 ms after every paint change. A camera stepping
@@ -7829,6 +7831,11 @@ paints over a bridge or an elevated road that runs above the building.
   the style twice. Vela keeps about forty such sources. On a Pixel 8 Pro in a drive, building the
   frame's list of tiles and layers was 40 percent of the render thread's CPU and drawing 14, and
   hiding any one group of labels saved 8 percent at most.
+- A paint or layout change starts a 300 ms ease of every paint property of the layer, changed or not,
+  each with a copy of the ones still running. A layer painted on every step of a drive holds dozens of
+  copies: 5.5 percent of the render thread in a pinch on a Pixel 8 Pro, for the drive arrow's layer
+  alone. The arrow, the route pieces with their outlines and the near turn arrows' shafts are painted
+  at once (`Layer.paintAtOnce`).
 - So a source with nothing in it is parked (`IdleSources`): its layers' maximum zoom goes under any
   the map reaches, which MapLibre skips the source on, and comes back when the source is fed. A zoom
   range is not a layout property, so neither lays a tile out. Every source is made with
@@ -12567,6 +12574,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `photosCacheSec` | 21600 | 60 to 86400 | remote+adb | `MapAskDials.kt` | how long a place's photos are reused before a reopen asks again |
 | `pickedOnLine` | 1 | switch | remote+adb | `DirectionsDials.kt` | one of Google's other routes, picked or leading a drive's answer, is built on its own line as the top route is (4.2, `nameRoute`); 0 snaps the open router through it first |
 | `pinchFollow` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 zooms a followed drive about the fingers, with the camera standing still under them (4.7, Nav camera) |
+| `pinchFps` | 60 (`DriveFramePacer.FPS_PINCH`) | 0 to 240, under 1 takes every display frame | remote+adb | `DriveFramePacer.kt` | steps a second of the followed drive camera under a pinch (4.7, Nav camera) |
 | `pinchStartInch` | 0.1 | 0.02 to 0.5 | remote+adb | `MapZoomGestures.kt` | span change, in inches, before a pinch zooms |
 | `placeDictionary` | 1 | switch | remote+adb | `PlaceDictionary.kt` | an English voice speaks with the app's place-name dictionary; 0 restores the voice's own. Read at voice load (9.1) |
 | `placeRetryMs` | 2500 | the wait 0 to 20 s | remote+adb | `MapViewModel.kt` | wait before a place load's second try |
