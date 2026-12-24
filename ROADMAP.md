@@ -1014,6 +1014,9 @@ Each says what a check would look at. Take one off the list when it has been see
 
 #### Data, releases and settings
 
+- Tile downloads that outlive a zoom (SPEC, Tile downloads during a zoom, dial `tileKeeper`): unit
+  tests and 23 pinches on an emulator with a slow network. Not yet seen on a phone with a weak
+  signal: look for the map filling in right after a pinch, and for data use that stays the same.
 - The places bake's one row per business (#742) and single-supplier rule (#914, SPEC 5.2) are in
   the archives baked in December: not looked at on a phone. The corrections list
   (`tools/places-corrections.csv`) is empty.

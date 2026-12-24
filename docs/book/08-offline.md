@@ -156,6 +156,18 @@ data, also counts as offline.
 Google off still uses the network for everything that is not Google: streamed tiles, the
 open routers and geocoder, Transitous boards. Offline uses nothing.
 
+### Tiles while the map zooms
+
+The map engine asks for the tiles of one zoom level at a time. When a pinch crosses into the next
+level it cancels what has not arrived and asks for the next set, and past the last level of the
+data it asks for the very same tiles again. On a slow connection a quick pinch could throw away
+every download it started and begin the last one only when the fingers were still.
+
+`TileKeeper` sits between the engine and the network. It lets up to 10 dropped downloads finish (3
+with Low data mode), joins a repeated request to the one already under way, and holds a tile that
+came too late for up to a minute in case it is asked for again. With 250 ms added to every reply,
+the map was complete 0.4 s after a pinch, and 1.1 s without it (medians over 15 and 8 cities).
+
 ### The map with no signal
 
 Online, the style always streams. `LocalBasemapTiles`, an interceptor in MapLibre's HTTP
