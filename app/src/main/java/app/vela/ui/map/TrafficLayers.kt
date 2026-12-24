@@ -34,8 +34,8 @@ import org.maplibre.android.style.sources.VectorSource
 
 /**
  * The traffic layer as lines on the map's own roads ([TrafficTiles]): a darker edge, the color on
- * top of it, and the incident signs. Every width reads the zoom alone, so a pinch thins or widens
- * the lines a little each frame and a new tile looks like the one it replaces.
+ * top of it, and the incident signs. A pinch changes the lines a little each frame, and by so
+ * little a level ([STEP_DP]) that a new tile looks like the one it replaces.
  */
 internal object TrafficLayers {
     const val EDGE = "vela-traffic-edge"
@@ -49,24 +49,23 @@ internal object TrafficLayers {
     internal val EDGES = listOf(EDGE, "vela-traffic-even-edge", "vela-traffic-odd-edge")
     private const val RANKS = 6
 
-    /** Line width in dp by zoom, motorway first. The zooms are whole: MapLibre works a width that
-     *  also depends on the road out at whole zooms and draws the ones between from those. */
-    private val WIDTHS = listOf(
-        5 to floatArrayOf(1.2f, 1.0f, 0f, 0f, 0f, 0f),
-        8 to floatArrayOf(1.8f, 1.5f, 1.0f, 0f, 0f, 0f),
-        10 to floatArrayOf(2.3f, 2.0f, 1.5f, 1.0f, 0f, 0f),
-        12 to floatArrayOf(2.8f, 2.5f, 2.0f, 1.6f, 1.1f, 0f),
-        14 to floatArrayOf(3.6f, 3.2f, 2.7f, 2.3f, 1.9f, 1.5f),
-        16 to floatArrayOf(5.0f, 4.6f, 3.9f, 3.5f, 3.1f, 2.6f),
-        18 to floatArrayOf(7.0f, 6.5f, 5.8f, 5.3f, 4.8f, 4.2f),
-        20 to floatArrayOf(10f, 9.5f, 8.5f, 8.0f, 7.5f, 7.0f),
-    )
+    /**
+     * Line width in dp at z12, motorway first, and what a zoom level adds. MapLibre works a value that
+     * reads the road and the zoom out for a tile at its own level and the next, and holds it past them.
+     * So a tile that stands in for a closer one that is still loading draws its lines as they are a
+     * level or two further out, and they jump when it is replaced, a tile at a time. At [STEP_DP] a
+     * level that is about one pixel. Growing with the roads they were up to 1.5 dp a level, and it showed.
+     */
+    private val WIDTH_Z12 = floatArrayOf(2.9f, 2.6f, 2.1f, 1.8f, 1.5f, 1.2f)
+    internal const val STEP_DP = 0.3f
     private const val EDGE_DP = 0.7f
 
-    /** How far beside the road's line a direction runs, in widths: a two-way road's, and a
-     *  carriageway's own, whose twin lies too close to it when zoomed out. */
-    private val ASIDE = listOf(5 to 0.62f, 15 to 0.68f, 17 to 0.85f, 20 to 1.0f)
-    private val ASIDE_ONE_WAY = listOf(5 to 0.58f, 12 to 0.55f, 15 to 0f)
+    /** How far beside the road's line a direction runs, in widths. */
+    private const val ASIDE = 0.68f
+    private const val ASIDE_ONE_WAY = 0.58f
+
+    /** From this zoom a carriageway's line lies on it: its twin is far enough away by then. */
+    private const val ONE_WAY_ON_LINE = 16
 
     private class Look(val fill: IntArray, val edge: IntArray)
     private val LIGHT = Look(
@@ -80,14 +79,10 @@ internal object TrafficLayers {
 
     fun on(): Boolean = app.vela.ui.AppTune.on("trafficLines", true)
 
-    private fun lerp(at: List<Pair<Int, Float>>, z: Int): Float {
-        val hi = at.firstOrNull { it.first >= z } ?: return at.last().second
-        val lo = at.last { it.first <= z || it == at.first() }
-        if (hi.first <= lo.first) return lo.second
-        return lo.second + (hi.second - lo.second) * (z - lo.first) / (hi.first - lo.first)
-    }
+    internal fun width(rank: Int, z: Int): Float = (WIDTH_Z12[rank] + STEP_DP * (z - 12)).coerceAtLeast(0f)
 
-    internal fun width(rank: Int, z: Int): Float = lerp(WIDTHS.map { (at, w) -> at to w[rank] }, z)
+    internal fun aside(rank: Int, z: Int, oneWay: Boolean): Float =
+        if (oneWay) minOf(width(rank, z) * ASIDE_ONE_WAY, STEP_DP * (ONE_WAY_ON_LINE - z).coerceAtLeast(0)) else width(rank, z) * ASIDE
 
     /** A line value by zoom, worked out for each rank at every whole zoom. */
     private fun byRank(value: (rank: Int, z: Int) -> Expression): Expression = interpolate(
@@ -107,12 +102,12 @@ internal object TrafficLayers {
         setFilter(Expression.eq(get(TrafficLines.NEW), literal(new)))
         setProperties(
             PropertyFactory.lineColor(color(colors)),
-            PropertyFactory.lineWidth(byRank { r, z -> literal(width(r, z) + if (width(r, z) > 0f) extra else 0f) }),
+            PropertyFactory.lineWidth(byRank { r, z -> literal(width(r, z) + extra) }),
             PropertyFactory.lineOffset(
                 byRank { r, z ->
                     product(
                         get(TrafficLines.SIDE),
-                        match(get(TrafficLines.ONE_WAY), literal(width(r, z) * lerp(ASIDE, z)), stop(1, literal(width(r, z) * lerp(ASIDE_ONE_WAY, z)))),
+                        match(get(TrafficLines.ONE_WAY), literal(aside(r, z, false)), stop(1, literal(aside(r, z, true)))),
                     )
                 },
             ),

@@ -8278,10 +8278,14 @@ whose width the style sets from the zoom alone.
   up to `trafficTogetherMs` (400 ms) for the others being made. A road the level above has no
   traffic on is marked new. `TrafficLayers` starts a level's new roads clear and eases them in over
   `trafficFadeMs` (250 ms). The roads both levels have do not change.
-- `TrafficLayers` draws a darker edge and the color on it. Widths by zoom and road, in dp: a motorway
-  1.2 at z5, 2.8 at z12, 5 at z16 and 10 at z20; a street 1.5 at z14 and 2.6 at z16. New roads have
-  layers of their own, one pair for even levels and one for odd, since two levels are on the map
-  during a zoom. The colors are Google's light and dark ones.
+- `TrafficLayers` draws a darker edge and the color on it. A motorway's line is 2.9 dp wide at z12
+  and a street's 1.2, and each level adds `STEP_DP` (0.3). A two-way road's directions run 0.68 of a
+  width beside its line. A carriageway's runs beside it too, 0.3 dp less each level, and on it from
+  z16. MapLibre works out a value that reads both the road and the zoom at a tile's own level and
+  the next, and holds it past them, so a tile that stands in while a closer one loads draws its
+  lines as they are further out, and they jump when it is replaced. At 0.3 dp a level that is about
+  a pixel. New roads have layers of their own, one pair for even levels and one for odd, since two
+  levels are on the map during a zoom. The colors are Google's light and dark ones.
 - Incidents are signs from z9: closure, crash, roadwork and other (`core/traffic/TrafficIncidents`).
 - The layers sit above the top road, bridge or building layer (`MapLayerOrder.traffic`), so neither
   roads nor footprints paint over the colors, and above the imagery with satellite on.
