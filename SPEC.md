@@ -4556,6 +4556,8 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   a Pixel 8 Pro's 120 Hz screen the map
   drew 120 frames a second with its render thread 84 percent busy until the phone passed 39 C and
   Android capped the clocks, then 59; Google Maps drew 59 throughout, at 26 percent of a core.
+  With the rules here it is 51 to 55 percent. Five minutes of a simulated drive left the skin at 38.0 C,
+  where it had gone from 37.6 to 38.9 with a peak of 39.9.
   Dials: `driveFps`, `driveFpsSlow`, `driveSlowPx`, `pinchFps`.
 - One picture per step (`MapDrawGate`, dial `driveGate`): MapLibre asks itself for another frame after
   every frame that did not place the labels again (`PlacementController`, stale until the next placement,
@@ -4577,7 +4579,8 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   surface asks for `SCREEN_HZ` (60) with `Surface.setFrameRate`, from Android 11, and takes it back when
   the pace ends. It is a hint. A Pixel 8 Pro switched from 120 Hz, and the share of gaps of the right
   length went from 83 to 97% at 30 steps a second and from 89 to 99% at 60, and the measured power from
-  2.34 to 2.06 W (one run of 15 s each).
+  2.34 to 2.06 W (one run of 15 s each). In picture-in-picture 76% of the gaps are right, in a
+  pinch 81%, and the browse map is back at 120 Hz within 1.5 s of a drive's end.
 - The ground of a drive (`DriveGround`, dial `driveGround`) is land, parks, woods, water and roads, as on
   Google's drive. The fills that say what land is used for (commercial areas, plazas and parking lots,
   wetland, pitches and tracks, cemeteries, hospital and school grounds) leave the map with the drive's
