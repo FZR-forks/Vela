@@ -668,8 +668,12 @@ Each says what a check would look at. Take one off the list when it has been see
   keys (SPEC 5.3, `SymbolSort`): draw calls counted on an emulator. On a phone: a slow pinch from
   z18 to z12 in a dense city with nothing coming or going in one frame, and the frame rate there
   before and after.
-- The houses fading over zoom 16 to 15.5, and the footprint overlay fading when its gate flips
-  (SPEC 4.7b, 6.4).
+- The drive camera's three fixed views and the picture-in-picture framing (SPEC 4.7, Nav camera and
+  Framing, dial `driveWide`): unit tests and simulated Davis drives on an emulator. Check on a drive
+  that the change into and out of the turn view reads well at town speed, that the fast-road view
+  comes on once on a ramp, and that the mini map shows the next turn in time.
+- The houses fading over zoom 16.6 to 17.1 under a pinch, and the footprint overlay fading when its
+  gate flips (SPEC 4.7b, 6.4).
 - The gray cross-street bubbles keep their side and move only when the zoom settles
   (`XLabelPick`, `XLabelScale`), and the turn bubble beside a light moves 32 dp on screen at stop
   zoom (seen on an emulator).
@@ -678,8 +682,16 @@ Each says what a check would look at. Take one off the list when it has been see
   on a phone and the car screen.
 - In a turn the turn arrows keep their heads, and on Fiord and Black the drive hides the
   basemap's road names (SPEC 4.7b, 6.3).
-- The zoom gestures and their fling during a drive (`MapZoomGestures`): checked on the browse map
-  only.
+- The zoom gestures and their fling during a drive (`MapZoomGestures`), and the map zooming about the
+  arrow while the camera follows (`pinchFollows`, dial `pinchFollow`): seen on an emulator. Check on a
+  phone that a pinch feels tied to the fingers.
+- The arrow drawn by the map (`DriveArrowLayer`, dial `arrowInMap`) and the camera's frame rate
+  (`DriveFramePacer`, dials `driveFps`, `driveFpsSlow`): unit tests and simulated drives on an
+  emulator. Check on a drive that the change between 60 and 30 steps a second cannot be seen and that
+  the arrow keeps its look through a change of map look.
+- Map sources with nothing in them taken out of the frame (`IdleSources`, dial `idleSources`): seen
+  on an emulator. Check on a phone that search pins, saved places, drawings, transit lines, cameras
+  and the route all show when they should.
 - Zoom to the next turn heading-up (#1122): a far turn off to the side kept inside the screen's
   sides (`NavFraming.withSide`), checked in unit tests and a simulated drive on an emulator. Check
   on a drive with a far exit round a curve, and on the car screen. "Turn toward the next turn"

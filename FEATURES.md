@@ -46,7 +46,7 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
 - "House numbers" sets how far out numbers show. "Fill missing buildings" draws buildings the map
   lacks.
 - A blue dot with a heading cone, or a wide circle when the fix is approximate.
-- When the phone runs hot during a drive, the map draws at 30 frames a second to leave room for
+- When the phone runs warm during a drive, the map draws at 30 frames a second to leave room for
   the voice.
 - Driving with no route, the map turns heading-up and shows your speed and the limit. "Turn the
   map as you drive" off keeps it north-up, and two-finger rotation still works. The dot sits on
@@ -202,6 +202,9 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
 - "Written directions on the turn card" (on by default): off, the turn card keeps its arrow,
   distance, shields and lanes, and the "Then" tab its arrow, for more map. The voice still speaks
   every turn.
+- Pinching during a drive zooms the map about the arrow while it keeps following the car.
+- The drive's map shows about a kilometer of road ahead in town and more on a fast road, and looks at
+  the junction from above as you near a turn.
 - With a large display size or large text the turn card stays within a third of the screen, the
   arrow stays clear of the bottom bar, and the map zooms out to keep the road ahead in view.
 - "Zoom to the next turn" zooms the map out until the next turn sits just under the turn card,
@@ -302,7 +305,8 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
   during a drive, with the turn in large type on black; a tap or the power button brings back the
   map.
 - A notification, a picture-in-picture mini map and, on Android 16, a live update carry the drive in
-  the background. The mini map does not open while a car screen shows Vela, and one already open
+  the background. The mini map shows the same stretch of road ahead as the full screen. It does not
+  open while a car screen shows Vela, and one already open
   shows the next turn in place of its map.
 - "Turn card in the mini map" sets the mini map's layout.
 - If the app is closed mid-drive, the next launch offers to resume. The resumed drive keeps its

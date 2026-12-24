@@ -181,15 +181,19 @@ class MapLayerOrderTest {
             return this
         }
 
-        fun preview(): Model { top("vela-route-bubbles", "symbol"); return this }
+        private fun onTop(id: String) = place(L(id, "symbol"), MapLayerOrder.top(stack))
+
+        fun preview(): Model { onTop("vela-route-bubbles"); return this }
 
         fun drive(): Model {
+            // The arrow's layer is added by the ticker's first frame, before or after the callouts.
+            top(MapLayerOrder.DRIVE_ARROW, "location-indicator")
             // ensureNavRoadLabels: the exit and turn callouts, the street callouts, the fade.
-            top("vela-nav-exit", "symbol")
-            top(MapLayerOrder.NAV_TURN, "symbol")
+            onTop("vela-nav-exit")
+            onTop(MapLayerOrder.NAV_TURN)
             place(L(MapLayerOrder.NAV_LABELS, "symbol"), MapLayerOrder.callouts(stack))
             place(L(MapLayerOrder.NAV_LABELS_MINOR, "symbol"), MapLayerOrder.callouts(stack))
-            top("vela-nav-roadlabels-fade", "symbol")
+            onTop("vela-nav-roadlabels-fade")
             // ensureTurnArrows: edges, head edges, shafts, heads, each above the last.
             assertTrue(MapLayerOrder.turnArrowsNeedSeat(stack))
             var slot = MapLayerOrder.turnArrows(stack)
