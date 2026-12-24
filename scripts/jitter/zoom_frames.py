@@ -4,6 +4,7 @@
 # "Shown" is when the screen's compositor took each new picture of the map; the gaps between them
 # are what the eye sees. A gap over 100 ms is the pause between two pinches and is left out. "Work"
 # is the render thread's processor time for one picture. Needs the perfetto pip package.
+import os
 import sys
 import numpy as np
 from perfetto.trace_processor import TraceProcessor
@@ -18,11 +19,15 @@ for f in args:
     q = lambda s: list(tp.query(s))
     tracks = q(f"""select t.id, t.name, count(*) n from counter_track t join counter c on c.track_id = t.id
         where t.name like 'BufferTX%SurfaceView%{app}/%' group by t.id order by n desc""")
-    if not tracks:
+    if tracks:
+        rows = q(f"select ts, value from counter where track_id = {tracks[0].id} order by ts")
+        shown = np.array([b.ts for a, b in zip(rows, rows[1:]) if b.value < a.value]) / 1e6
+    else:  # a phone that keeps ftrace from the shell: the compositor's own frame events
+        shown = np.array([r.ts for r in q(f"""select distinct ts from frame_slice where name = 'PresentFenceSignaled'
+            and layer_name like '%SurfaceView%{app}/%' order by ts""")]) / 1e6
+    if len(shown) < 10:
         print(f"{f}: no map surface in the trace")
         continue
-    rows = q(f"select ts, value from counter where track_id = {tracks[0].id} order by ts")
-    shown = np.array([b.ts for a, b in zip(rows, rows[1:]) if b.value < a.value]) / 1e6
     gaps = np.diff(shown)
     gaps = gaps[gaps < 100]
     hz = q("select value from counter c join counter_track t on c.track_id = t.id where t.name like 'VSYNC-app%' limit 1")
@@ -45,3 +50,26 @@ for f in args:
           f"on the next step {np.mean(n == 1):.0%}, one late {np.mean(n == 2):.0%}, two {np.mean(n == 3):.0%}, more {np.mean(n > 3):.1%} | "
           f"changes of pace {np.mean(np.diff(n) != 0):.0%} | gap p50 {p(gaps, 50):.1f} p90 {p(gaps, 90):.1f} p99 {p(gaps, 99):.1f} ms | "
           f"work p50 {p(work, 50):.1f} p90 {p(work, 90):.1f} p99 {p(work, 99):.1f} ms")
+    # phone_session.sh reads the threads' and the clocks' counters on both sides of the pinches.
+    base = f[:-3]
+    if not (os.path.exists(base + ".t0") and os.path.exists(base + ".t1")):
+        continue
+    def counters(name):
+        cpu, clock, up, pid = {}, {}, 0.0, ""
+        for c in map(str.split, open(name)):
+            if c and c[0] == "clock":
+                clock[c[1], int(c[2])] = int(c[3])
+            elif c and c[0] == "up":
+                up, pid = float(c[1]), c[2]
+            elif len(c) >= 4:
+                cpu[c[0]] = (int(c[1]) / 1e6, " ".join(c[3:]))
+        return cpu, clock, up, pid
+    (a, ca, ua, pid), (b, cb, ub, _) = counters(base + ".t0"), counters(base + ".t1")
+    spent = sorted(((v[0] - a.get(t, (0,))[0], v[1]) for t, v in b.items() if t != pid and v[1] != "RenderThread"), reverse=True)
+    if spent and ub > ua:
+        ms = spent[0][0]
+        print(f"    busiest thread but the main one ({spent[0][1]}): {ms:.0f} ms, {ms / (ub - ua) / 10:.0f}% of a core, {ms / len(shown):.1f} ms a picture")
+    for k in sorted({k for k, _ in cb}, key=int):
+        d = {h: cb[c, h] - ca.get((c, h), 0) for c, h in cb if c == k}
+        if sum(d.values()) and max(d):
+            print(f"    cores from {k}: {sum(h * v for h, v in d.items()) / sum(d.values()) / 1000:.0f} MHz on average, of {max(d) / 1000:.0f}")
