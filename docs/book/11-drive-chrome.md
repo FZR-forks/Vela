@@ -497,7 +497,9 @@ takes a share of each frame, and a quick lift flings on like a list (SPEC 4.7, N
 "Smooth zoom" off in Settings > Map they are MapLibre's.
 The camera steps 60 times a second, and 30 while the picture hardly moves or the phone is warm
 (`DriveFramePacer`). Every step draws the whole map, and a 120 Hz screen would have it draw twice as
-often for a road that moves a third of a pixel a frame. Fingers on the map get every display frame.
+often for a road that moves a third of a pixel a frame. MapLibre asks itself for the frames in between
+all the same, so its render thread is held after each one until the camera steps again (`MapDrawGate`).
+Fingers on the map get every display frame.
 Pinching out flattens the camera, fully by zoom 12.5, and zooming back in past 15 tilts it
 again: tilted at 55 degrees, a view of a whole city reaches the horizon and stalled the map for
 up to a second on a Pixel 4a.

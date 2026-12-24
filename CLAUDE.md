@@ -497,6 +497,8 @@ signed file the app fetches at launch (SPEC 11).
   source with `Style.addFedSource` and feed it with `Style.feed`, which take an empty one out of the
   frame; fed any other way it stays out with its data in it. One that holds little gets
   `SPARSE_MAX_ZOOM`. A new source needs a reason not to share one.
+- A map drawn less often than the screen refreshes needs `MapDrawGate`. While the camera moves MapLibre
+  asks itself for every display frame, however rarely the app moves it.
 - Route geometry is never moved per frame. The moving cut is a paint change on a short piece.
 - An `alpha` below 1 on a `graphicsLayer` renders offscreen. Use
   `CompositingStrategy.ModulateAlpha`.

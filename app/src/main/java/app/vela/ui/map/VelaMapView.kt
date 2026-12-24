@@ -1407,6 +1407,8 @@ fun VelaMapView(
     // writes to it (HeatCap).
     val mapHiddenNow = MapHidden.now
     val capApplied = remember(mapView) { intArrayOf(HeatCap.UNCAPPED) }
+    // One picture per step of the followed camera (MapDrawGate). The ticker below opens and sets it.
+    val drawGate = remember(mapView) { MapDrawGate().also { it.attach(mapView) } }
     val capDriveHolder = rememberUpdatedState(driveLive)
     HeatCap.Apply(mapView, mapRef != null, driveLive, mapHiddenNow, capApplied)
     // When a ticker last found the map shown again, for the frame probe's line (0 = logged).
@@ -3723,6 +3725,7 @@ fun VelaMapView(
         var lastNanos = 0L
         var paceReadNs = 0L
         var paceNs = 0L
+        kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { drawGate.hold(0L) }
         // STANDING STILL COSTS NOTHING (issue #605, 2026-09-25): the loop used to redraw the map at
         // 60 fps whatever happened, so a route left up in a parked car held a core at ~93% and ran
         // the phone hot (4a: 59 fps and 93% CPU while stationary). The camera write below is now
@@ -3751,11 +3754,13 @@ fun VelaMapView(
             val now = withFrameNanos { it }
             // The followed camera steps at its own rate, not the screen's (DriveFramePacer). The step
             // that comes takes the whole time since the last, so nothing below slows down.
-            if (lastNanos != 0L && navPuck.engaged && navFollowingHolder.value && !scaling[0] && !shoving[0] && !twoDown[0]) {
+            val paced = lastNanos != 0L && navPuck.engaged && navFollowingHolder.value && !scaling[0] && !shoving[0] && !twoDown[0]
+            if (!paced) drawGate.hold(0L) else {
                 if (now - paceReadNs > 1_000_000_000L) {
                     paceReadNs = now
                     paceNs = navPuck.pacer.intervalNs(mapView.display?.refreshRate ?: 60f, HeatCap.warm)
                 }
+                drawGate.hold(paceNs)
                 if (now - lastNanos < paceNs) continue
             }
             // Two frame deltas: dtRaw (true wall-clock, for the PHYSICS — a janky 150 ms frame
@@ -4260,6 +4265,7 @@ fun VelaMapView(
                                 .build(),
                         ),
                     )
+                    drawGate.stepped()
                     // SCREEN-SPACE PUCK (issue #251, "the puck itself moves", 2026-09-03). The
                     // arrow is a GeoJSON symbol: its per-frame source update goes through
                     // MapLibre's async workers while the camera move above is synchronous, so

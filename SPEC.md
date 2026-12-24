@@ -4538,6 +4538,15 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   drew 120 frames a second with its render thread 84 percent busy until the phone passed 39 C and
   Android capped the clocks, then 59; Google Maps drew 59 throughout, at 26 percent of a core.
   Dials: `driveFps`, `driveFpsSlow`, `driveSlowPx`.
+- One picture per step (`MapDrawGate`, dial `driveGate`): MapLibre asks itself for another frame after
+  every frame that did not place the labels again (`PlacementController`, stale until the next placement,
+  300 ms), with or without labels on the map, and for 300 ms after every paint change. A camera stepping
+  30 times a second was drawn 119 times on a Pixel 8 Pro. So the render thread waits after each frame,
+  in an event on its own queue, until the camera has stepped, or for `WAIT_STEPS` (1.5) steps' time from
+  the last frame's start when it does not, so fades and new tiles still land on a map that stands still.
+  The camera opens it from a message at the front of the main queue, which runs after MapLibre has
+  handed the move over. The gate is off whenever the camera is not paced. The renderer is a private
+  field of `MapView`, found by its type; if it cannot be reached the map draws as MapLibre asks.
 - A parked drive slows the loop to `NAV_IDLE_TICK_MS` (120 ms): 60 frames with nothing written
   and the arrow under 0.3 m/s, or, before the arrow engages, 60 frames in which nothing moved.
   The arrow's speed is 0 at a drive's end, so the next drive does not start on the last one's. A
@@ -12261,6 +12270,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveFps` | 60 (`DriveFramePacer.FPS`) | 0 to 240, under 1 takes every display frame | remote+adb | `DriveFramePacer.kt` | steps a second of the followed drive camera (4.7, Nav camera) |
 | `driveFpsSlow` | 30 (`DriveFramePacer.FPS_SLOW`) | 15 to 240 | remote+adb | `DriveFramePacer.kt` | the same while the picture moves little or the phone is warm |
 | `drivenOfferAlways` | 0 | switch | adb-only | `NavController.kt` | offers to save the route driven after every drive, whether or not it left the planned one |
+| `driveGate` | 1 | 0, 1 | remote+adb | `MapDrawGate.kt` | the map draws once per step of the followed drive camera (4.7, Nav camera) |
 | `driveSlowPx` | 45 (`DriveFramePacer.SLOW_PX`) | 0 to 200 | remote+adb | `DriveFramePacer.kt` | pixels a second under which the picture moves little |
 | `driveTurnView` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 keeps the drive camera in its city or fast-road view up to the turn (4.7, Nav camera); read every frame |
 | `driveWide` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 gives a drive the close zoom that follows the speed, the arrow at 72.5 percent and picture-in-picture at the full map's zoom (4.7, Nav camera); read every frame |
