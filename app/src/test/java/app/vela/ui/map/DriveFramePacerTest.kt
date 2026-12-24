@@ -42,6 +42,13 @@ class DriveFramePacerTest {
         assertFalse(p.slow)
     }
 
+    @Test fun `a pinch keeps its rate on a warm phone and while little moves`() {
+        val p = DriveFramePacer()
+        repeat(70) { p.moved(10.0, 1 / 60.0) }
+        assertTrue(p.slow)
+        assertEquals(DriveFramePacer.intervalNs(120f, DriveFramePacer.FPS_PINCH), p.intervalNs(120f, warm = true, hand = true))
+    }
+
     @Test fun `a warm phone gets the slow rate`() {
         assertEquals(DriveFramePacer.intervalNs(120f, 30.0), DriveFramePacer().intervalNs(120f, warm = true))
     }
