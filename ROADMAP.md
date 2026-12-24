@@ -664,8 +664,12 @@ Each says what a check would look at. Take one off the list when it has been see
   emulator, light and dark, with the missing-voice card staying until answered. Check on a phone
   that the shade moves smoothly, that the pills read in Material You colors, and that a real
   faster-route offer still resolves at ten seconds.
-- The houses fading over zoom 16 to 15.5, and the footprint overlay fading when its gate flips
-  (SPEC 4.7b, 6.4).
+- The drive camera's three fixed views and the picture-in-picture framing (SPEC 4.7, Nav camera and
+  Framing, dial `driveWide`): unit tests and simulated Davis drives on an emulator. Check on a drive
+  that the change into and out of the turn view reads well at town speed, that the fast-road view
+  comes on once on a ramp, and that the mini map shows the next turn in time.
+- The houses fading over zoom 16.6 to 17.1 under a pinch, and the footprint overlay fading when its
+  gate flips (SPEC 4.7b, 6.4).
 - The gray cross-street bubbles keep their side and move only when the zoom settles
   (`XLabelPick`, `XLabelScale`), and the turn bubble beside a light moves 32 dp on screen at stop
   zoom (seen on an emulator).
