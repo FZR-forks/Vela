@@ -678,8 +678,11 @@ Each says what a check would look at. Take one off the list when it has been see
   on a phone and the car screen.
 - In a turn the turn arrows keep their heads, and on Fiord and Black the drive hides the
   basemap's road names (SPEC 4.7b, 6.3).
-- The zoom gestures and their fling during a drive (`MapZoomGestures`): checked on the browse map
-  only.
+- The zoom gestures and their fling during a drive (`MapZoomGestures`), and the map zooming about the
+  arrow while the camera follows (`pinchFollows`, dial `pinchFollow`): seen on an emulator. Check on a
+  phone that a pinch feels tied to the fingers.
+- The arrow drawn by the map (`DriveArrowLayer`, dial `arrowInMap`): unit tests and simulated drives
+  on an emulator. Check on a drive that the arrow keeps its look through a change of map look.
 - Zoom to the next turn heading-up (#1122): a far turn off to the side kept inside the screen's
   sides (`NavFraming.withSide`), checked in unit tests and a simulated drive on an emulator. Check
   on a drive with a far exit round a curve, and on the car screen. "Turn toward the next turn"

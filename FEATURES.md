@@ -202,6 +202,7 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
 - "Written directions on the turn card" (on by default): off, the turn card keeps its arrow,
   distance, shields and lanes, and the "Then" tab its arrow, for more map. The voice still speaks
   every turn.
+- Pinching during a drive zooms the map about the arrow while it keeps following the car.
 - The drive's map shows about a kilometer of road ahead in town and more on a fast road, and looks at
   the junction from above as you near a turn.
 - With a large display size or large text the turn card stays within a third of the screen, the
