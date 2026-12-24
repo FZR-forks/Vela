@@ -4550,13 +4550,17 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   handed the move over. The gate is off whenever the camera is not paced. The renderer is a private
   field of `MapView`, found by its type; if it cannot be reached the map draws as MapLibre asks.
 - An even gap between pictures (`MapDrawGate.showAtNs`, dial `driveShowMs`): each frame that draws a step
-  carries the time it is to be shown (`eglPresentationTimeANDROID`), the first screen refresh `SHOW_MS`
-  (33 ms) or more after the step's display frame, less half a refresh. Shown when they were ready, steps
+  carries the time it is to be shown (`eglPresentationTimeANDROID`), the first screen refresh one step's
+  time and `SHOW_MS` (16.6 ms) or more after the step's display frame, less half a refresh. Shown when they were ready, steps
   16.7 ms apart were on a Pixel 8 Pro's 120 Hz screen for one refresh 35% of the time, two 38% and three
   24%, because the time a frame takes varies. The screen's timing is read once a second: the frame
   timeline's expected presentation from Android 13, `getAppVsyncOffsetNanos` before. A frame with no step
-  of its own, and every frame while the camera is not paced, is shown when it is ready. Dial
-  `driveScreenHz` asks the screen for a refresh rate meanwhile; off, it asks nothing.
+  of its own, and every frame while the camera is not paced, is shown when it is ready.
+- The screen's rate (`MapDrawGate.askHz`, dial `driveScreenHz`): while the camera is paced the map's
+  surface asks for `SCREEN_HZ` (60) with `Surface.setFrameRate`, from Android 11, and takes it back when
+  the pace ends. It is a hint. A Pixel 8 Pro switched from 120 Hz, and the share of gaps of the right
+  length went from 83 to 97% at 30 steps a second and from 89 to 99% at 60, and the measured power from
+  2.34 to 2.06 W (one run of 15 s each).
 - The ground of a drive (`DriveGround`, dial `driveGround`) is land, parks, woods, water and roads, as on
   Google's drive. The fills that say what land is used for (commercial areas, plazas and parking lots,
   wetland, pitches and tracks, cemeteries, hospital and school grounds) leave the map with the drive's
@@ -12295,8 +12299,8 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveGate` | 1 | 0, 1 | remote+adb | `MapDrawGate.kt` | the map draws once per step of the followed drive camera (4.7, Nav camera) |
 | `driveGround` | 1 | switch | remote+adb | `DriveGround.kt` | a drive leaves the land-use fills off the map (4.7, Nav camera) |
 | `drivenOfferAlways` | 0 | switch | adb-only | `NavController.kt` | offers to save the route driven after every drive, whether or not it left the planned one |
-| `driveScreenHz` | 0 | 0 to 240 | remote+adb | `MapDrawGate.kt` | the refresh rate asked of the screen (`Surface.setFrameRate`) while the followed drive camera is paced; 0 asks nothing (4.7, Nav camera) |
-| `driveShowMs` | 33 (`MapDrawGate.SHOW_MS`) | 0 to 100 | remote+adb | `MapDrawGate.kt` | ms from a step of the followed drive camera to its picture on the screen; 0 shows it when it is ready (4.7, Nav camera) |
+| `driveScreenHz` | 60 (`MapDrawGate.SCREEN_HZ`) | 0 to 240 | remote+adb | `MapDrawGate.kt` | the refresh rate asked of the screen (`Surface.setFrameRate`) while the followed drive camera is paced; 0 asks nothing (4.7, Nav camera) |
+| `driveShowMs` | 16.6 (`MapDrawGate.SHOW_MS`) | 0 to 100 | remote+adb | `MapDrawGate.kt` | ms over one step's time from a step of the followed drive camera to its picture on the screen; 0 shows it when it is ready (4.7, Nav camera) |
 | `driveSlowPx` | 45 (`DriveFramePacer.SLOW_PX`) | 0 to 200 | remote+adb | `DriveFramePacer.kt` | pixels a second under which the picture moves little |
 | `driveTurnView` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 keeps the drive camera in its city or fast-road view up to the turn (4.7, Nav camera); read every frame |
 | `driveWide` | 1 | switch | remote+adb | `DriveCamera.kt` | 0 gives a drive the close zoom that follows the speed, the arrow at 72.5 percent and picture-in-picture at the full map's zoom (4.7, Nav camera); read every frame |

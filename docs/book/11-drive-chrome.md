@@ -499,8 +499,9 @@ The camera steps 60 times a second, and 30 while the picture hardly moves, the p
 is a picture-in-picture window (`DriveFramePacer`). Every step draws the whole map, and a 120 Hz screen would have it draw twice as
 often for a road that moves a third of a pixel a frame. MapLibre asks itself for the frames in between
 all the same, so its render thread is held after each one until the camera steps again (`MapDrawGate`).
-Each picture carries the time it is to be shown, 33 ms after its step, so the gaps between pictures are
-even although some take longer to draw than others.
+Each picture carries the time it is to be shown, a step's time and 17 ms after its step, so the gaps
+between pictures are even although some take longer to draw than others. The map also asks a faster
+screen to run at 60 Hz meanwhile, which makes every step a whole refresh and saves power.
 A pinch steps 60 times a second whatever the phone's temperature.
 A drive also leaves the land-use shading (shops, plazas, pitches, school grounds) off the map
 (`DriveGround`): a driver does not read it, and it was a tenth of a frame's work.

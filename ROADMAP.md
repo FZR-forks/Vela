@@ -683,9 +683,9 @@ Each says what a check would look at. Take one off the list when it has been see
   phone that a pinch feels tied to the fingers.
 - The arrow drawn by the map (`DriveArrowLayer`, dial `arrowInMap`) and the camera's frame rate
   (`DriveFramePacer`, `MapDrawGate`, dials `driveFps`, `driveFpsSlow`, `driveGate`, `driveShowMs`,
-  `pinchFps`): unit tests and simulated drives on an emulator and a Pixel 8 Pro. Check on a drive that
-  the change between 60 and 30 steps a second cannot be seen and that the arrow keeps its look through
-  a change of map look.
+  `driveScreenHz`, `pinchFps`): unit tests and simulated drives on an emulator and a Pixel 8 Pro. Check
+  on a drive that the change between 60 and 30 steps a second cannot be seen, that the screen's change
+  of rate does not show, and that the arrow keeps its look through a change of map look.
 - Map sources with nothing in them taken out of the frame (`IdleSources`, dial `idleSources`): seen
   on an emulator. Check on a phone that search pins, saved places, drawings, transit lines, cameras
   and the route all show when they should.

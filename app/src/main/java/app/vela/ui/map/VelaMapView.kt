@@ -3768,9 +3768,10 @@ fun VelaMapView(
                     paceReadNs = now
                     paceHand = hand
                     paceHz = mapView.display?.refreshRate?.takeIf { it > 1f } ?: 60f
-                    drawGate.readScreen(mapView.display, paceHz)
                     // A picture-in-picture window is small: what moves in it moves few pixels.
                     paceNs = navPuck.pacer.stepNs(paceHz, HeatCap.warm || navPuck.framer.pip, hand)
+                    drawGate.hold(paceNs)
+                    drawGate.readScreen(mapView.display, paceHz)
                 }
                 drawGate.hold(paceNs)
                 if (!DriveFramePacer.due(now - lastNanos, paceNs, paceHz)) continue
