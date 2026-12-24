@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # How evenly the map was drawn in a trace of scripts/jitter/zoom_trace.sh.
-#   python3 scripts/jitter/zoom_frames.py [--app app.vela] a.pb b.pb ...
+#   python3 scripts/jitter/zoom_frames.py [--app app.vela] [--hz 120] a.pb b.pb ...
+# Give the screen's rate for a map drawn slowly: the step guessed from its gaps can be wrong.
 # "Shown" is when the screen's compositor took each new picture of the map; the gaps between them
 # are what the eye sees. A gap over 100 ms is the pause between two pinches and is left out. "Work"
 # is the render thread's processor time for one picture. Needs the perfetto pip package.
@@ -13,6 +14,10 @@ args = sys.argv[1:]
 app = "app.vela"
 if args[0] == "--app":
     app = args[1]
+    args = args[2:]
+hz_given = 0.0
+if args[0] == "--hz":
+    hz_given = float(args[1])
     args = args[2:]
 for f in args:
     tp = TraceProcessor(trace=f)
@@ -44,7 +49,7 @@ for f in args:
         work = run[1:-1]
     p = lambda a, x: np.percentile(a, x) if len(a) else float("nan")
     # The screen's own step: the shortest gap there is much of.
-    step = 1000 / 120 if p(gaps, 5) < 12 else 1000 / 60
+    step = 1000 / hz_given if hz_given else 1000 / 120 if p(gaps, 5) < 12 else 1000 / 60
     n = np.maximum(1, np.round(gaps / step))
     print(f"{f}: {len(gaps)} pictures, {1000 / gaps.mean():.0f} a second at a {step:.1f} ms step | "
           f"on the next step {np.mean(n == 1):.0%}, one late {np.mean(n == 2):.0%}, two {np.mean(n == 3):.0%}, more {np.mean(n > 3):.1%} | "
