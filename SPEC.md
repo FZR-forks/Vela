@@ -4547,7 +4547,9 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   under 0.75 of the shorter step. So a 120 Hz screen gets 60 or 40 pictures a second and a 60 Hz
   screen always 60. Each is shown `HAND_SHOW_MS` (4 ms) and one step after its step. Drawn as fast
   as it went, a pinch on that phone in San Francisco showed 47 pictures a second with 28% of them
-  one refresh after the last, 35% two, 17% three and 21% more. A camera that follows the car keeps
+  one refresh after the last, 35% two, 17% three and 21% more. Warm, between z13 and z17.7, the pace
+  and the clock request below took it from 28 and 29 pictures a second to 36 and 51, two runs each;
+  in the second the big core ran at 2.1 GHz and not 1.1. A camera that follows the car keeps
   its own pace. Dials: `gestureFps`, `gestureShowMs`.
 - Android is told how long the map's render and main threads took for each such picture, and that
   they have `TARGET_MS` (10 ms) (`GestureBoost`, `PerformanceHintManager`, from Android 12), so it
