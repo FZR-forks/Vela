@@ -1014,6 +1014,10 @@ Each says what a check would look at. Take one off the list when it has been see
 
 #### Data, releases and settings
 
+- Traffic lines (SPEC 6.3, dials `trafficLines`, `trafficTogetherMs`, `trafficFadeMs`): seen on an
+  emulator in light, dark and satellite over San Francisco, Los Angeles and other big cities. Look
+  on a phone at the frame rate of a zoom with Traffic on, at a country that drives on the left, and
+  at roads whose color is missing or sits on the wrong side.
 - Tile downloads that outlive a zoom (SPEC, Tile downloads during a zoom, dial `tileKeeper`): unit
   tests and 23 pinches on an emulator with a slow network. Not yet seen on a phone with a weak
   signal: look for the map filling in right after a pinch, and for data use that stays the same.

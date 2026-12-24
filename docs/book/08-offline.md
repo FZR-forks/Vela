@@ -168,6 +168,28 @@ with Low data mode), joins a repeated request to the one already under way, and 
 came too late for up to a minute in case it is asked for again. With 250 ms added to every reply,
 the map was complete 0.4 s after a pinch, and 1.1 s without it (medians over 15 and 8 cities).
 
+### Traffic as lines
+
+Google sends its traffic as pictures, one per square of the map, with the bands already drawn at one
+thickness. A map that stretches those pictures shows the bands swelling through a pinch and then
+jumping to a thinner drawing a square at a time.
+
+`TrafficTiles` answers the map engine from inside the phone. For each square it fetches Google's
+four pictures one level closer and the map's own road tile, reads the color beside every road off
+the pictures, and hands the engine the roads themselves, cut where the color changes. The engine
+draws them like any other line, so their width follows the fingers and their place never moves.
+
+- The squares of one level arrive together, up to 0.4 s after the first is ready, and the streets
+  that level adds fade in over a quarter of a second.
+- From zoom 15 in, nothing more is asked for: the same lines are drawn wider.
+- Closures, crashes and roadwork are signs from zoom 9.
+- Any square needs both Google and a road tile. With a downloaded region the road tile comes from
+  the phone.
+- A road OpenStreetMap lacks, or draws more than about 5 m from where Google does, can miss its
+  color. Two carriageways too close to tell apart in the picture share one.
+
+The rules and numbers are in [SPEC 6.3](../../SPEC.md#traffic-lines).
+
 ### The map with no signal
 
 Online, the style always streams. `LocalBasemapTiles`, an interceptor in MapLibre's HTTP

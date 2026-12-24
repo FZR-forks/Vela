@@ -51,7 +51,7 @@ logged-out browser's. They are not tied to an account.
 | **google.com** (directions, during a drive) | when you leave the route, and every 2 minutes or so for traffic (every 45 seconds or so, a few times, while stuck in traffic the route did not show; every 20 seconds or so, up to six times, while the route lacks Google's line, its live traffic or some street names, as after a reroute or a start with no signal). The remote settings can move these between every minute and every 10 minutes, between every 20 seconds and every 2 minutes while stuck, and between every 10 seconds and every 2 minutes for a route that lacks them, never outside that | your IP, your current position and the destination (with its name, address and Google id when it is a Google place). Settings > Navigation > "Live traffic re-checks while navigating" turns the periodic one off |
 | **google.com** (hidden pages) | the features only a browser engine gets, listed under "The hidden pages" | your IP, the page's address (the place, or a transit trip's endpoints), the Google session cookie, and whatever Google's own page script collects |
 | **google.com / googleapis.com** (Street View) | opening Street View, walking between panoramas, going back in time; with photos loading by themselves, the Street View picture above a Google listing's place card | your IP, the place's coordinate or a panorama id, then image tile coordinates. For the picture above the card, the panorama Google's reply named, or, when it named none, the listing's coordinate to find the nearest one |
-| **google.com/maps/vt** (traffic layer) | "Live traffic overlay" on (Settings > Map, off by default) | your IP, the tile coordinates in view |
+| **google.com/maps/vt** (traffic layer) | "Live traffic overlay" on (Settings > Map, off by default) | your IP, the tile coordinates in view, and on the phone's map the same short-lived cookie as a search |
 | **mt1.google.com** (satellite close-ups) | satellite view, zoomed in past the deepest level Esri has for the view (often 17 to 19 outside towns), unless Google is off | your IP, tile coordinates |
 | **maps.app.goo.gl**, **goo.gl**, **g.co** | opening a shared short Google Maps link | your IP and that link. No cookies |
 | **OpenFreeMap** | viewing the map; planning a drive or a reroute, to read its street names; starting a drive with "Save the map along the route" on (Settings > Offline maps, on by default); a voice search with Vela's own speech recognizer | your IP, which map tiles you pan over; for street names, the street tiles the route crosses (48 at most), unless a downloaded region holds them; for a drive, the tiles along its route, all at once; for a voice search, the street tiles within about 3 km of the map's center |
@@ -174,7 +174,7 @@ directions, or a board outside Transitous's coverage, no hidden page loads.
 **You can see the numbers.** Settings > Privacy > "Requests to Google" counts every request
 Vela sends to Google, today and over the last week, by purpose, including what the hidden pages
 load. It is counted on your phone and sent nowhere. The only Google traffic it cannot see is
-map tiles the map draws itself (the traffic layer and some satellite imagery).
+map tiles the map draws itself (some satellite imagery, and the traffic layer on a car's screen).
 
 ## What stays on your phone
 
