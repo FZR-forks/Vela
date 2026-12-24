@@ -4548,7 +4548,7 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   `FPS` (60) on a faster screen, and at `FPS_SLOW` (30) once the picture has moved less than
   `SLOW_PX` (45 px a second) for `SLOW_AFTER_S` (1 s), where a step is 1.5 px or less. The full rate
   comes back at once at `SLOW_OUT` (1.3) times that. A warm phone (thermal status `MODERATE`,
-  `HeatCap.warm`) keeps the slow rate. How far the picture moves is the ground under the arrow plus
+  `HeatCap.warm`) and a picture-in-picture window keep the slow rate. How far the picture moves is the ground under the arrow plus
   the top of the map's travel as the camera turns, zooms and tilts. The step is a whole number of
   display frames and takes the full time since the last, so nothing slows down. A pinch that keeps
   following the car steps at `FPS_PINCH` (60), warm or not: at 120 it ran between 66 and 107 frames a
