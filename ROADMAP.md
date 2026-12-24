@@ -681,6 +681,11 @@ Each says what a check would look at. Take one off the list when it has been see
 - The zoom gestures and their fling during a drive (`MapZoomGestures`), and the map zooming about the
   arrow while the camera follows (`pinchFollows`, dial `pinchFollow`): seen on an emulator. Check on a
   phone that a pinch feels tied to the fingers.
+- The even rate of a pinch, a drag and a fling on the browsed map, and the clock speed asked for
+  them (`GesturePace`, dials `gestureFps`, `gestureShowMs`, `gestureBoostMs`): unit tests and an
+  emulator, and one warm Pixel 8 Pro with all of them at 0 and at their defaults. Check each dial by
+  itself, a cool phone (a heat limit held the clocks down in all runs but one), and that the map
+  does not lag the fingers.
 - The arrow drawn by the map (`DriveArrowLayer`, dial `arrowInMap`) and the camera's frame rate
   (`DriveFramePacer`, `MapDrawGate`, dials `driveFps`, `driveFpsSlow`, `driveGate`, `driveShowMs`,
   `driveScreenHz`, `pinchFps`): unit tests and simulated drives on an emulator and a Pixel 8 Pro. Check

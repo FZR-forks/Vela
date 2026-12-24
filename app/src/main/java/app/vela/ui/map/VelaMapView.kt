@@ -1491,7 +1491,7 @@ fun VelaMapView(
                 override fun following() = (navModeHolder.value && navFollowingHolder.value) || driveFollowingHolder.value
                 override fun onSettle() { zoomSettling[0] = true }
             }
-            val zoomGestures = if (smoothZoom) MapZoomGestures(map, mapView, zoomHooks) else null
+            val zoomGestures = if (smoothZoom) MapZoomGestures(map, mapView, zoomHooks, GesturePace(drawGate, mapView)) else null
             val scaleListener = if (smoothZoom) null else object : MapLibreMap.OnScaleListener {
                 override fun onScaleBegin(detector: StandardScaleGestureDetector) = zoomHooks.onZoomBegin()
                 override fun onScale(detector: StandardScaleGestureDetector) = zoomHooks.onZoom()

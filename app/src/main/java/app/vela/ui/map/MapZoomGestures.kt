@@ -45,11 +45,15 @@ import kotlin.math.roundToInt
  * fires no camera idle. When a zoom and its fling end, [Listener.onZoomEnd] runs and then one
  * [MapLibreMap.moveCamera] of [SETTLE_ZOOM] fires the move-started and idle pair the map view
  * waits on. The listener marks that move as the user's.
+ *
+ * With a [pace] the map steps, and is drawn, at an even rate from the first finger down to the end
+ * of the fling, the drag MapLibre does itself included.
  */
 internal class MapZoomGestures(
     private val map: MapLibreMap,
     private val view: View,
     private val listener: Listener,
+    private val pace: GesturePace? = null,
 ) {
     interface Listener {
         fun onZoomBegin()
@@ -99,7 +103,10 @@ internal class MapZoomGestures(
     private var target = 0.0 // the camera zoom plus the pending zoom
     private var taken = Double.NaN // the zoom last handed to a followed camera, which moves a frame later
     private var framePosted = false
-    private val frame = Choreographer.FrameCallback { step() }
+    private var stepWanted = false // the pending zoom or the fling has something for the camera
+    private var fingers = false // a finger is on the map
+    private var dragged = false // MapLibre moved the map with the fingers since the last paced step
+    private val frame = Choreographer.FrameCallback(::onFrame)
 
     private val velocity = VelocityTracker.obtain()
     private val driver = Scroller(view.context, null, false) // no flywheel: a new fling never adds to the last
@@ -130,6 +137,7 @@ internal class MapZoomGestures(
     /** Puts MapLibre's own zoom gestures back. */
     fun release() {
         stopFrames()
+        pace?.end()
         velocity.recycle()
         mode = Mode.IDLE
         gestures.standardScaleGestureDetector.isEnabled = true
@@ -152,6 +160,9 @@ internal class MapZoomGestures(
                 owned = false
                 panned = false; pinched = false; turned = false; tilted = false
                 liftMs = 0L; hasSnap = false
+                fingers = true; dragged = false
+                pace?.begin(listener.following())
+                keepPace()
                 downMs = ev.eventTime; downX = ev.x; downY = ev.y
                 tapping = true
                 quickArmed = zoomAllowed() &&
@@ -168,7 +179,7 @@ internal class MapZoomGestures(
                     return true
                 }
                 liftMs = 0L
-                if (mode == Mode.SETTLE) end()
+                if (mode == Mode.SETTLE) { end(); keepPace() }
                 if (mode == Mode.PINCH) lastSpan = span(ev, -1) // the span jumps with a new finger
                 else rebase(span(ev, -1))
                 return false
@@ -179,6 +190,7 @@ internal class MapZoomGestures(
                     if (gestures.moveGestureDetector.isInProgress) panned = true
                     if (gestures.rotateGestureDetector.isInProgress) turned = true
                     if (gestures.shoveGestureDetector.isInProgress) tilted = true
+                    if (panned || turned || tilted) dragged = true
                 }
                 when {
                     owned -> if (mode == Mode.QUICK) quickMove(ev)
@@ -217,7 +229,9 @@ internal class MapZoomGestures(
                     if (hasSnap && ev.eventTime <= liftMs + LIFT_SNAPSHOT_MS) snapVx to snapVy else averageVelocity(ev)
                 } else 0f to 0f
                 if (mode == Mode.QUICK || mode == Mode.PINCH) lift()
+                fingers = false
                 fling(panVx, panVy, zoomSpeed)
+                if (mode == Mode.IDLE) pace?.end()
                 pinchFling = 0.0
                 // A single tap arms the one-finger zoom for the next touch. The second tap of a
                 // double tap does not, or a third tap would arm it again.
@@ -233,6 +247,8 @@ internal class MapZoomGestures(
                 val took = owned
                 owned = false
                 if (mode == Mode.QUICK || mode == Mode.PINCH) lift()
+                fingers = false
+                if (mode == Mode.IDLE) pace?.end()
                 pinchFling = 0.0
                 tapUpMs = Long.MIN_VALUE / 2
                 tapping = false
@@ -390,20 +406,46 @@ internal class MapZoomGestures(
     }
 
     private fun postFrame() {
+        stepWanted = true
+        post()
+    }
+
+    private fun post() {
         if (framePosted) return
         framePosted = true
         Choreographer.getInstance().postFrameCallback(frame)
+    }
+
+    /** While the gesture is paced every display frame is looked at, for the drag MapLibre does itself. */
+    private fun keepPace() {
+        if (pace?.on == true) post()
+    }
+
+    private fun onFrame(ns: Long) {
+        framePosted = false
+        if (pace == null || !pace.on) {
+            stepWanted = false
+            step()
+            return
+        }
+        if (pace.due(ns)) {
+            val moves = stepWanted || dragged
+            dragged = false
+            if (stepWanted) { stepWanted = false; step() }
+            if (moves) pace.stepped(ns)
+        }
+        if (stepWanted || fingers) keepPace()
     }
 
     private fun stopFrames() {
         if (flinging) { driver.forceFinished(true); flinging = false }
         Choreographer.getInstance().removeFrameCallback(frame)
         framePosted = false
+        stepWanted = false
     }
 
     /** One frame: advance the fling, then hand the camera its share of the pending zoom. */
     private fun step() {
-        framePosted = false
         if (mode == Mode.IDLE) return
         if (flinging) {
             if (driver.computeScrollOffset()) {
@@ -444,6 +486,7 @@ internal class MapZoomGestures(
         if (zoomActive) { zoomActive = false; listener.onZoomEnd() }
         listener.onSettle()
         runCatching { map.moveCamera(CameraUpdateFactory.zoomBy(SETTLE_ZOOM)) }
+        if (!fingers) pace?.end()
     }
 
     /** Twice the fingers' mean distance from their center, leaving out pointer [skip]; sets [focal]. */
