@@ -55,6 +55,9 @@ internal class MapZoomGestures(
         fun onZoomBegin()
         fun onZoom()
         fun onZoomEnd()
+        /** A followed camera takes [zoom] itself and zooms about what it follows. False leaves the
+         *  camera to this class, which zooms about the fingers. */
+        fun takeZoom(zoom: Double): Boolean = false
         /** The camera follows a position (a drive, or the free-drive follow). */
         fun following(): Boolean
         /** The camera move that closes a gesture or its fling is on its way, and is the user's. */
@@ -94,6 +97,7 @@ internal class MapZoomGestures(
     private var quickDeadPx = 0f
 
     private var target = 0.0 // the camera zoom plus the pending zoom
+    private var taken = Double.NaN // the zoom last handed to a followed camera, which moves a frame later
     private var framePosted = false
     private val frame = Choreographer.FrameCallback { step() }
 
@@ -307,6 +311,7 @@ internal class MapZoomGestures(
         ) gestures.rotateGestureDetector.isEnabled = false
         if (!gestures.moveGestureDetector.isInProgress) map.cancelTransitions()
         target = map.zoom
+        taken = Double.NaN
         zoomActive = true
         listener.onZoomBegin()
     }
@@ -409,7 +414,7 @@ internal class MapZoomGestures(
                 if (flingZoom != 0.0) target = (target + flingZoom * d).coerceIn(map.minZoomLevel, map.maxZoomLevel)
             } else flinging = false
         }
-        val z = map.zoom
+        val z = if (taken.isNaN()) map.zoom else taken
         val a = target - z
         if (abs(a) > SETTLED_LEVELS) {
             val move = when {
@@ -417,7 +422,11 @@ internal class MapZoomGestures(
                 a < 0 -> maxOf(a, -DRAIN_GAIN * a * a)
                 else -> minOf(a, DRAIN_GAIN * a * a)
             }
-            map.setZoom(z + move, focal, 0)
+            if (listener.takeZoom(z + move)) taken = z + move
+            else {
+                taken = Double.NaN
+                map.setZoom(z + move, focal, 0)
+            }
             listener.onZoom()
         }
         when {
@@ -430,6 +439,7 @@ internal class MapZoomGestures(
     private fun end() {
         stopFrames()
         mode = Mode.IDLE
+        taken = Double.NaN
         gestures.rotateGestureDetector.isEnabled = true
         if (zoomActive) { zoomActive = false; listener.onZoomEnd() }
         listener.onSettle()

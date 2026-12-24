@@ -489,8 +489,10 @@ signed file the app fetches at launch (SPEC 11).
   arm that always goes first looks worse. Compare total frames over identical gestures.
 - A `withFrameNanos` loop needs an idle exit, and every write in it is change-gated. A parked
   drive must draw nothing.
-- Anything that must sit still on screen while the map moves is a Compose overlay projected
-  from the camera, not a GeoJSON symbol updated per frame.
+- Anything that moves with the drive's camera is a location indicator layer (`DriveArrowLayer`): its
+  place is paint, and lands in the camera's own frame. A GeoJSON symbol updated per frame lands late
+  at random. A Compose overlay projected from the camera is on another surface and can be a frame
+  apart from the map; it is for what the map cannot draw.
 - Route geometry is never moved per frame. The moving cut is a paint change on a short piece.
 - An `alpha` below 1 on a `graphicsLayer` renders offscreen. Use
   `CompositingStrategy.ModulateAlpha`.

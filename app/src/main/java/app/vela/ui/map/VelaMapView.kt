@@ -397,6 +397,7 @@ private const val FOLLOW_STILL_DEADBAND_M = 2.0
 /** The free-drive follow turns heading-up once its speed, averaged over this many seconds, passes
  *  [FREE_HEADING_UP_MPS]: sustained riding or driving, not one noisy fix on foot. */
 private const val FREE_HEADING_UP_TAU_S = 4.0
+private const val DRIVE_ARROW_LAYER = MapLayerOrder.DRIVE_ARROW
 /** The follow's glide in from a pan is over once the camera is this close to the fix. */
 private const val SEEK_DONE_M = 3.0
 /** The gap between the fix and the eased camera fades out over this when the dot switches between
@@ -1269,6 +1270,9 @@ fun VelaMapView(
     val splitReset = remember { booleanArrayOf(false) } // style reload: re-anchor the window + coarse cut (layers came back hidden)
     // Paint-only changes (trail, color, traffic) repaint the pieces where they are. They used to set
     // splitReset, which re-uploaded the cut piece and the ahead window from new anchors: the new
+    val navPuck = remember { NavPuck() }
+    // A pinch the followed camera has taken: the ticker keeps following and zooms about the arrow.
+    val pinchFollows = remember { booleanArrayOf(false) }
     // gradients applied at once, the new geometry a few frames later (GeoJSON is parsed off the
     // main thread), so the new fractions painted the OLD, longer pieces and a strip of blue or
     // slate showed behind the arrow on every pause and resume (user 2026-09-25).
@@ -1419,6 +1423,10 @@ fun VelaMapView(
             var moved = false
             val zoomHooks = object : MapZoomGestures.Listener {
                 override fun onZoomBegin() {
+    fun endPinchFollow(map: MapLibreMap) {
+        pinchFollows[0] = false
+        map.gesturesManager.moveGestureDetector.isEnabled = true
+    }
                     scaling[0] = true
                     overviewLive[0] = false
                     browseZoomGoal[0] = Double.NaN // fingers beat a pending locate-tap zoom
@@ -1440,10 +1448,12 @@ fun VelaMapView(
                             map.moveCamera(CameraUpdateFactory.tiltTo(cap))
                             navTiltEase[0] = cap
                         }
+                    if (pinchFollows[0]) return
                     }
                 }
                 override fun onZoomEnd() {
-                    if (navModeHolder.value) {
+                    if (pinchFollows[0]) endPinchFollow(map)
+                    else if (navModeHolder.value) {
                         navUserZoom[0] = map.cameraPosition.zoom
                         zoomOverride.value(true)
                     }
@@ -1454,6 +1464,20 @@ fun VelaMapView(
                 override fun onSettle() { zoomSettling[0] = true }
             }
             val zoomGestures = if (smoothZoom) MapZoomGestures(map, mapView, zoomHooks) else null
+                override fun takeZoom(zoom: Double): Boolean {
+                    val take = navModeHolder.value && navFollowingHolder.value && navPuck.engaged &&
+                        !shoving[0] && app.vela.ui.AppTune.on("pinchFollow", true)
+                    if (take) {
+                        navUserZoom[0] = zoom
+                        if (!pinchFollows[0]) {
+                            pinchFollows[0] = true
+                            // The fingers' own travel would slide the map off the arrow between frames.
+                            map.gesturesManager.moveGestureDetector.isEnabled = false
+                            zoomOverride.value(true)
+                        }
+                    } else if (pinchFollows[0]) endPinchFollow(map)
+                    return take
+                }
             val scaleListener = if (smoothZoom) null else object : MapLibreMap.OnScaleListener {
                 override fun onScaleBegin(detector: StandardScaleGestureDetector) = zoomHooks.onZoomBegin()
                 override fun onScale(detector: StandardScaleGestureDetector) = zoomHooks.onZoom()
@@ -1512,6 +1536,7 @@ fun VelaMapView(
     LaunchedEffect(navMode, mapRef) {
         if (navMode) return@LaunchedEffect
         val m = mapRef ?: return@LaunchedEffect
+                endPinchFollow(map)
         val cam = m.cameraPosition
         if (kotlin.math.abs(cam.bearing) > 0.5 || cam.tilt > 0.5) {
             m.animateCamera(
@@ -1523,7 +1548,6 @@ fun VelaMapView(
         }
     }
     var styleRef by remember { mutableStateOf<Style?>(null) }
-    val navPuck = remember { NavPuck() }
     // Bumped when the nav ticker restarts with a fresh fix in hand: the recomposition takes that fix
     // as new and engages the puck on it (see the restart in the nav ticker's effect).
     val navReengage = remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -1546,7 +1570,51 @@ fun VelaMapView(
     val puckMeshRot = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val puckMeshTilt = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val puckOverlayHidLayer = remember { booleanArrayOf(false) } // ME_ARROW_LAYER hidden for the overlay
-    fun showPuckOverlay(style: Style, x: Float, y: Float, relBearing: Double, tiltDeg: Double) {
+    // THE FLAT ARROW IS THE MAP'S OWN (DriveArrowLayer, SPEC 4.7): drawn in the map's frame, it
+    // cannot run ahead of the road under it, and moving it redraws nothing of the app's window. The
+    // 3D icons are drawn by the app and keep the overlay below. Dial `arrowInMap` 0 puts the arrow
+    // back on the overlay too.
+    val arrowImgHolder = rememberUpdatedState("$DRIVE_ARROW_LAYER/" + app.vela.ui.PuckStyle.key())
+    val arrowSizeHolder = rememberUpdatedState(if (app.vela.ui.PipMode.active.value) NavFraming.PIP_ARROW_SCALE else 1f)
+    val arrowInMap = remember { app.vela.ui.AppTune.on("arrowInMap", true) }
+    val arrowShown = remember { arrayOf<String?>(null) } // the image on the layer, null while it is hidden
+    val arrowLast = remember { DoubleArray(4) { Double.NaN } } // lat, lng, bearing, size as last written
+    fun hideMeArrow(style: Style) {
+        if (puckOverlayHidLayer[0]) return
+        puckOverlayHidLayer[0] = true
+        puckOverlayOwnsArrow = true
+        style.getLayer(ME_ARROW_LAYER)?.setProperties(PropertyFactory.visibility(Property.NONE))
+    }
+    fun showArrowInMap(style: Style, at: LatLng, bearing: Double) {
+        val img = arrowImgHolder.value
+        val size = arrowSizeHolder.value
+        if (arrowShown[0] != img || arrowLast[3] != size.toDouble()) {
+            // The layer keeps an image's pixels by its name, so each look of the arrow has its own.
+            if (style.getImage(img) == null) style.addImage(img, navPuckBitmap())
+            if (style.getLayer(DRIVE_ARROW_LAYER) == null) style.addLayer(org.maplibre.android.location.DriveArrowLayer.create(DRIVE_ARROW_LAYER))
+            org.maplibre.android.location.DriveArrowLayer.show(style, DRIVE_ARROW_LAYER, at.lat, at.lng, bearing, img, size)
+            arrowShown[0] = img
+            hideMeArrow(style)
+            if (puckOverlayOn.value) puckOverlayOn.value = false
+        } else if (kotlin.math.abs(at.lat - arrowLast[0]) > 1e-8 || kotlin.math.abs(at.lng - arrowLast[1]) > 1e-8 || kotlin.math.abs(bearing - arrowLast[2]) > 0.01) {
+            org.maplibre.android.location.DriveArrowLayer.move(style, DRIVE_ARROW_LAYER, at.lat, at.lng, bearing)
+        } else return
+        arrowLast[0] = at.lat; arrowLast[1] = at.lng; arrowLast[2] = bearing; arrowLast[3] = size.toDouble()
+    }
+    fun hideArrowInMap(style: Style?) {
+        if (arrowShown[0] == null) return
+        arrowShown[0] = null
+        style?.let { org.maplibre.android.location.DriveArrowLayer.hide(it, DRIVE_ARROW_LAYER) }
+    }
+    /** The drive's arrow at [at], which is [x], [y] on screen, heading [bearing] under a camera
+     *  turned [camBearing] and tilted [tiltDeg]. */
+    fun showPuck(style: Style, at: LatLng, x: Float, y: Float, bearing: Double, camBearing: Double, tiltDeg: Double) {
+        if (arrowInMap && app.vela.ui.PuckStyle.shape.value == app.vela.ui.PuckStyle.SHAPE_ARROW) {
+            showArrowInMap(style, at, bearing)
+            return
+        }
+        hideArrowInMap(style)
+        val relBearing = bearing - camBearing
         puckOverlayX.floatValue = x
         puckOverlayY.floatValue = y
         puckOverlayRot.floatValue = ((relBearing.toFloat() % 360f) + 360f) % 360f
@@ -1555,11 +1623,7 @@ fun VelaMapView(
         puckMeshRot.floatValue = PuckMesh.step(puckOverlayRot.floatValue)
         puckMeshTilt.floatValue = PuckMesh.step(tiltDeg.toFloat())
         if (!puckOverlayOn.value) puckOverlayOn.value = true
-        if (!puckOverlayHidLayer[0]) {
-            puckOverlayHidLayer[0] = true
-            puckOverlayOwnsArrow = true
-            style.getLayer(ME_ARROW_LAYER)?.setProperties(PropertyFactory.visibility(Property.NONE))
-        }
+        hideMeArrow(style)
     }
     fun dropPuckOverlay() {
         if (puckOverlayOn.value) puckOverlayOn.value = false
@@ -1574,6 +1638,7 @@ fun VelaMapView(
                 // where the arrow last was before showing it.
                 navPuck.drawn?.let { setMeSource(st, it, navPuck.displayBearing) }
                 st.getLayer(ME_ARROW_LAYER)?.setProperties(PropertyFactory.visibility(Property.VISIBLE))
+        hideArrowInMap(styleRef)
             }
         }
     }
@@ -2206,7 +2271,7 @@ fun VelaMapView(
                     PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
                     PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
                 )
-                style.addLayer(layer) // on top: a bubble must never hide under a place icon
+                style.place(layer, MapLayerOrder.top(StyleStack(style))) // on top: a bubble must never hide under a place icon
             }
             val fc = FeatureCollection.fromFeatures(
                 routeBubbles.map { b ->
@@ -3964,7 +4029,8 @@ fun VelaMapView(
                 // for a smooth hand-off from the pre-engage framing / a Re-center. Skipped while
                 // panning (detached) or pinching (the user's fingers win).
                 val cam = mapRef
-                if (cam != null && navFollowingHolder.value && !scaling[0] && !shoving[0] && !twoDown[0]) {
+                val pinching = pinchFollows[0]
+                if (cam != null && navFollowingHolder.value && !shoving[0] && (pinching || (!scaling[0] && !twoDown[0]))) {
                     val sp = navPuck.speed.toFloat().coerceIn(0f, 30f)
                     navZoomSpeed[0] += (sp - navZoomSpeed[0]) * (1f - kotlin.math.exp(-dtEase / 0.6f))
                     // FRAMING (SPEC 4.7): the arrow's height and the zoom's pull-back follow the map
@@ -4115,7 +4181,9 @@ fun VelaMapView(
                             swingDeg >= (if (turnDeclutter.active) TurnDeclutter.CALM_DEG else TurnDeclutter.START_DEG),
                         android.os.SystemClock.uptimeMillis(),
                     ) { applyOpenPlacesHidden(it) }
-                    camState[3] += (tgtZoom - camState[3]) * kZoom
+                    // Under a pinch the fingers' zoom is the camera's at once (MapZoomGestures has
+                    // eased it already).
+                    if (pinching) camState[3] = tgtZoom else camState[3] += (tgtZoom - camState[3]) * kZoom
                     // Zoomed out by hand or to a far turn, the camera lies flatter (navTiltCap).
                     val tiltTgt = navPuck.framer.tiltAt(tgtZoom, tiltWanted)
                     // The drive's opening tilt eases in slowly after the start cut; everything else
@@ -4144,6 +4212,9 @@ fun VelaMapView(
                                 // the room (navPad, NavFraming). Eased in on (re)attach - see the seed above.
                                 // Padding is sticky camera state - the nav teardown below resets
                                 // it for the browse map. The LEFT inset is the landscape nav
+                    // A pinch out flattens the view while it zooms: a tilted view of a whole city
+                    // is what stalls (navTiltCap).
+                    if (pinching && navTiltEase[0] > tiltTgt) navTiltEase[0] = tiltTgt
                                 // column (issue #297): this per-frame write replaces the whole
                                 // padding, so without it here the setPadding call in the inset
                                 // effect was undone on the first frame and the puck sat on the
@@ -4166,7 +4237,7 @@ fun VelaMapView(
                     // camera state just set, so the two cannot disagree by a frame. Same look:
                     // rotated by the bearing relative to the camera, squashed by the tilt.
                     val scr = if (hidden) null else cam.projection.toScreenLocation(MLLatLng(pt.lat, pt.lng))
-                    if (scr != null) showPuckOverlay(style, scr.x, scr.y, navPuck.displayBearing - camState[2], navTiltEase[0])
+                    if (scr != null) showPuck(style, pt, scr.x, scr.y, navPuck.displayBearing.toDouble(), camState[2], navTiltEase[0])
                     // Where the arrow sits on screen, for the road label pinned under it (issue
                     // #288). Reported only while FOLLOWING (the camera parks the arrow, so this
                     // fires on the rare real move) and from the same projection the overlay uses,
@@ -4252,7 +4323,7 @@ fun VelaMapView(
                             idleFrames = 0
                         } else {
                             val scr = cam.projection.toScreenLocation(MLLatLng(pt.lat, pt.lng))
-                            showPuckOverlay(style, scr.x, scr.y, navPuck.displayBearing - live.bearing, live.tilt)
+                            showPuck(style, pt, scr.x, scr.y, navPuck.displayBearing.toDouble(), live.bearing, live.tilt)
                         }
                     } else dropPuckOverlay()
                 }
@@ -4542,7 +4613,7 @@ fun VelaMapView(
                     val scr = cam.projection.toScreenLocation(MLLatLng(raw.lat, raw.lng))
                     val brg = (navPuck.rawBearing?.toDouble() ?: live.bearing)
                     val moved = kotlin.math.abs(scr.x - lastPuckScreen[0]) > 0.5f || kotlin.math.abs(scr.y - lastPuckScreen[1]) > 0.5f
-                    showPuckOverlay(style, scr.x, scr.y, brg - live.bearing, live.tilt)
+                    showPuck(style, raw, scr.x, scr.y, brg, live.bearing, live.tilt)
                     lastPuckScreen[0] = scr.x; lastPuckScreen[1] = scr.y
                     if (moved) idleFrames = 0 else idleFrames++
                 } else {
@@ -4663,7 +4734,8 @@ fun VelaMapView(
                     // follow overlay or, off follow, the symbol at the last applied fix.
                     if (navModeHolder.value && !app.vela.ui.PipMode.active.value) {
                         val tp = map.projection.toScreenLocation(tapped)
-                        val at = if (puckOverlayOn.value) android.graphics.PointF(puckOverlayX.floatValue, puckOverlayY.floatValue)
+                        val at = if (arrowShown[0] != null) map.projection.toScreenLocation(MLLatLng(arrowLast[0], arrowLast[1]))
+                            else if (puckOverlayOn.value) android.graphics.PointF(puckOverlayX.floatValue, puckOverlayY.floatValue)
                             else lastAppliedMe?.let { map.projection.toScreenLocation(MLLatLng(it.lat, it.lng)) }
                         val hitPx = maxOf(density.density * 28f, 101f * app.vela.ui.PuckStyle.phoneScale())
                         if (at != null && !at.x.isNaN() && kotlin.math.hypot(tp.x - at.x, tp.y - at.y) <= hitPx) {
@@ -6023,6 +6095,7 @@ fun VelaMapView(
                 // AUDIT FIX 3e (2026-07-15): the ensure* helpers are idempotent but each call
                 // probes the style over JNI (getLayer/getSource) - per recomposition, that's
                 // four probe sets during every camera flight for nothing. They only need to run
+                arrowShown[0] = null // the arrow's layer went with the old style
                 // when their toggle actually flips; the style-reload branch above still calls
                 // them unconditionally on a fresh style.
                 val ensureKey = (if (satelliteOn) 1 else 0) or (if (trafficOn) 2 else 0) or
@@ -8356,7 +8429,7 @@ private fun ensureNavRoadLabels(style: Style, on: Boolean, dark: Boolean, densit
     // updates per maneuver without touching the cross-street set.
     if (style.getSource(NAV_EXIT_SRC) == null) style.addSource(GeoJsonSource(NAV_EXIT_SRC))
     if (style.getLayer(NAV_EXIT_LAYER) == null) {
-        style.addLayer(
+        style.place(
             SymbolLayer(NAV_EXIT_LAYER, NAV_EXIT_SRC).withProperties(
                 PropertyFactory.textField(Expression.get("name")),
                 PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
@@ -8404,12 +8477,13 @@ private fun ensureNavRoadLabels(style: Style, on: Boolean, dark: Boolean, densit
     )
     if (style.getSource(NAV_TURN_SRC) == null) style.addSource(GeoJsonSource(NAV_TURN_SRC))
     if (style.getLayer(NAV_TURN_LAYER) == null) {
-        style.addLayer(
+        style.place(
             SymbolLayer(NAV_TURN_LAYER, NAV_TURN_SRC).withProperties(
                 PropertyFactory.textField(Expression.get("name")),
                 PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                 PropertyFactory.textSize(13.5f),
                 PropertyFactory.textColor("#FFFFFF"),
+            MapLayerOrder.top(StyleStack(style)),
                 PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_POINT),
                 PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
                 PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
@@ -8477,6 +8551,7 @@ private fun ensureNavRoadLabels(style: Style, on: Boolean, dark: Boolean, densit
                         // Google's callout: the chip floats over the road with the tail touching
                         // it - bottom anchor puts the tail tip on the line point.
                         PropertyFactory.iconImage(NAV_BUBBLE_IMG),
+            MapLayerOrder.top(StyleStack(style)),
                         PropertyFactory.iconTextFit(Property.ICON_TEXT_FIT_BOTH),
                         PropertyFactory.textAnchor(Property.TEXT_ANCHOR_BOTTOM),
                         PropertyFactory.textOffset(arrayOf(0f, -0.9f)), // lift text into the body; the tail hangs below
@@ -8521,7 +8596,7 @@ private fun ensureNavRoadLabels(style: Style, on: Boolean, dark: Boolean, densit
     if (style.getSource(NAV_XLABEL_FADE_SRC) == null) style.addSource(GeoJsonSource(NAV_XLABEL_FADE_SRC))
     style.getSourceAs<GeoJsonSource>(NAV_XLABEL_FADE_SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
     if (style.getLayer(NAV_ROADLABEL_FADE_LAYER) == null) {
-        style.addLayer(
+        style.place(
             SymbolLayer(NAV_ROADLABEL_FADE_LAYER, NAV_XLABEL_FADE_SRC).withProperties(
                 PropertyFactory.textField(roadLabelTextField()),
                 PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
@@ -8577,6 +8652,7 @@ private const val TURN_ARROW_HEAD_TIP_DEG = 74f
 private const val TURN_ARROW_HEAD_ROUND_DP = 1.5f
 private const val TURN_ARROW_HEAD_PAD_DP = 1f
 // The head's base sits this far behind the shaft's end, so the white shaft runs into the head.
+            MapLayerOrder.top(StyleStack(style)),
 private const val TURN_ARROW_HEAD_TUCK_DP = 1f
 
 private fun turnArrowScaled(f: Double) = FloatArray(ROUTE_BASE_STOPS.size) { i -> if (i % 2 == 1) (ROUTE_BASE_STOPS[i] * f).toFloat() else ROUTE_BASE_STOPS[i] }

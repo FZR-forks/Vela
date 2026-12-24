@@ -4456,6 +4456,13 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   (`twoDown`, set by the map's touch listener), not from the pinch being recognized. Until
   then the fingers slid the map and the loop put it back every frame, which felt like the map
   holding on.
+- A drive's follow loop starts again as soon as the fingers zoom (`MapZoomGestures.Listener.takeZoom`,
+  `pinchFollows`): it takes the pinch's zoom as the camera's own at once and keeps following and
+  turning with the car, so the map zooms about the arrow and the arrow stays where it is on screen.
+  Zoomed about the fingers, the map carries the arrow off its place: a spread from z16 pushed it off
+  the bottom of the screen. MapLibre's move detector is off for the pinch, since the fingers' own
+  travel would slide the map between frames. A pinch out flattens the camera as it goes. A map that
+  has left the car, a tilt under way and the dial `pinchFollow` at 0 zoom about the fingers.
 - The pinch and the one-finger zoom (tap, touch again and drag) are `ui/map/MapZoomGestures`,
   with MapLibre's scale detector switched off. MapLibre starts a pinch only above a span speed
   (0.6 dp per millisecond, 0.15 as Vela had it), so a slower pinch panned: on a 1,080 x 2,340 px
@@ -4721,20 +4728,32 @@ Zoom to the next turn (`ZoomToTurn`, Settings > Navigation, off by default; issu
   with the camera at 27 degrees, 3 km at z12.8 at 7.5 degrees, 5 km at z12.0 flat, and the
   floor frames 5,146 m (`ZoomToTurnTest`).
 
-#### The puck overlay
+#### The arrow on the map
 
-While navigating, the puck is a Compose overlay at `projection.toScreenLocation` of its point,
-computed right after the camera move. A GeoJSON source update is tiled asynchronously while
-`moveCamera` is synchronous, so a symbol lands on time or a frame late at random. Per-frame
-values go into `mutableFloatStateOf` holders read in the draw phase.
+While navigating, the flat arrow is a MapLibre location indicator layer (`DriveArrowLayer`, layer
+`vela-nav-arrow`), above everything else the map draws. Its place and bearing are paint values,
+so they land in the same map frame as the camera move made with them, and moving it redraws nothing
+of the app's window. The class is package-private in `org.maplibre.android.location`, so the bridge
+sits in that package. Its transitions are 0 and its perspective compensation 1 (the arrow keeps its
+size under a tilted camera). MapLibre keeps an image's pixels by its name, so each look of the arrow
+(shape, color, size) has an image name of its own. The dial `arrowInMap` at 0 puts the arrow on the
+overlay.
 
-- The overlay also draws before the puck engages, at the raw fix, and while the camera is
+A GeoJSON symbol does not work for this: a source update is tiled asynchronously while `moveCamera`
+is synchronous, so the symbol lands on time or a frame late at random.
+
+The 3D icons (car, UFO, ship, duck) are drawn by the app, as a Compose overlay at
+`projection.toScreenLocation` of their point, computed right after the camera move. The window and
+the map are two surfaces, so an overlay can show a frame before or after the map under it.
+Per-frame values go into `mutableFloatStateOf` holders read in the draw phase.
+
+- Both also draw before the puck engages, at the raw fix, and while the camera is
   detached, projected through the live camera.
 - The overlay stays up while a gesture moves a detached camera, re-projected every frame. A
   swap to the map's own flat symbol for the gesture and `PUCK_GESTURE_SETTLE_MS` (180 ms)
   after exists behind the test dial `puckGestureSwap`; it is off because the car vanishes for
   several frames at each end of a pinch on a Pixel 4a (San Francisco fixture).
-- The browse map uses the GeoJSON symbol.
+- The browse map uses the GeoJSON symbol, hidden while either of these draws.
 - The car, UFO, ship and duck are drawn at the heading and tilt rounded to `PuckMesh.STEP_DEG`
   (0.25 degrees): a following camera moves the heading relative to it by hundredths of a degree a
   frame on a straight, and each new value redrew every face. The flat arrow takes the exact
@@ -12199,6 +12218,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `demoSpeedup` | 1 | above 1, else 1 | adb-only | `MapScreen.kt`, `NavController.kt` | runs Simulate driving this many times faster |
 | `departureTwins` | 1 | switch | remote+adb | `OpenServiceDials.kt` | a run two transit feeds list is one row on a station's board (8, Stops and boards); 0 lists each feed's copy |
 | `detailsCacheSec` | 900 | 60 to 86400 | remote+adb | `MapAskDials.kt` | how long a place's details (popular times) are reused |
+| `arrowInMap` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 draws the drive's flat arrow as an overlay over the map instead of in it (4.7, The arrow on the map); read once per map |
 | `devCommands` | 0 | switch | adb-only | `DevCommands.kt` | lets the adb developer commands answer and act (14.2, Developer commands) |
 | `directionsRerouteTries` | 1 | 1 to 3 | remote+adb | `DirectionsDials.kt` | Google directions tries on a reroute (urgent fetch) |
 | `directionsRetryMs` | 300 | 200 to 5000 | remote+adb | `DirectionsDials.kt` | backoff step: the wait before retry n is this times n, jittered by half |
@@ -12345,6 +12365,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `roadWidthScale` | 1 | 0 to 3 | remote+adb | `VelaMapView.kt` | scales road, route and alternate widths in meters; 0 leaves the base curves |
 | `routeIdDigits` | 5 (`ROUTE_ID_DIGITS`) | 0, or 5 to 12 | remote+adb | `RouteRef.kt` | a ref whose number runs to this many digits is a road's ID and no route: no shield, pill or spoken number (4.6); 0 turns the rule off |
 | `routeOutline` | 1 | switch, above 0 | remote+adb | `VelaMapView.kt` | route outlines; read at style load |
+| `pinchFollow` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 zooms a followed drive about the fingers, with the camera standing still under them (4.7, Nav camera) |
 | `searchRefusalHoldS` | 60 (`SearchRefusal.HOLD_S`) | 0 to 600 | remote+adb | `SearchRefusal.kt` | seconds after Google refuses a search that no search request goes to Google and the open search answers (5.6); 0 asks again at the next search |
 | `searchRefusals` | 1 | switch | remote+adb | `SearchRefusal.kt` | a search, suggestion or next page Google refuses (`GoogleRefusal`) is not asked again, starts the hold, and the open search answers (5.6); 0 reads a refusal as a failed reply |
 | `searchRefusalSim` | 0 | 1 to 3 | adb-only | `SearchRefusalSim.kt` | answers Google's search and autocomplete on the phone as a refusal and sends nothing: 1 HTTP 429, 2 the sorry page, 3 the consent wall (5.6) |
