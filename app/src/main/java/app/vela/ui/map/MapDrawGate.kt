@@ -20,7 +20,8 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.renderer.MapRenderer
 
 /**
- * One picture per step of the followed drive camera (SPEC 4.7, Frame rate).
+ * One picture per step of the followed drive camera (SPEC 4.7, Frame rate), and of the browsed map
+ * under a gesture and its fling ([GesturePace]).
  *
  * After every frame that did not place the labels again (it does so every 300 ms), and for 300 ms after
  * every paint change, MapLibre asks itself for another. So a camera that steps 30 times a second is
@@ -49,6 +50,9 @@ internal class MapDrawGate {
     private var showNs = AT_ONCE
     private var stamped = false
 
+    /** The frame after the last wait draws a step. The render thread's own. */
+    private var drawing = false
+
     /** From a display frame's time to a moment the screen changes, in ns ([readScreen]). */
     private var phaseNs = 0L
     private var refreshNs = 0L
@@ -59,7 +63,11 @@ internal class MapDrawGate {
 
     /** The longest wait, in ns; 0 lets every frame through. */
     @Volatile private var holdNs = 0L
-    private var stepNs = 0L
+    private var stepNs = 0L // the drive camera's step
+    private var handNs = 0L // a gesture's step, on a map no drive camera moves
+
+    /** Told on the render thread, after each frame that drew a step, how long the frame took in ns. */
+    @Volatile var drew: ((Long) -> Unit)? = null
 
     /** Hangs the gate on [mapView]'s renderer. False when it has none that can be reached. */
     fun attach(mapView: MapView): Boolean = runCatching {
@@ -81,7 +89,21 @@ internal class MapDrawGate {
     fun hold(stepNs: Long) {
         this.stepNs = stepNs
         if (stepNs == 0L && askedHz != 0f) askHz(0f)
-        val ns = if (stepNs > 0L && AppTune.on("driveGate", true)) (stepNs * WAIT_STEPS).toLong() else 0L
+        setHold()
+    }
+
+    /** A gesture draws the map every [stepNs] from now on, while no drive camera does; 0 ends that. */
+    fun holdHand(stepNs: Long) {
+        handNs = stepNs
+        setHold()
+    }
+
+    private fun setHold() {
+        val ns = when {
+            stepNs == 0L -> (handNs * WAIT_STEPS).toLong()
+            AppTune.on("driveGate", true) -> (stepNs * WAIT_STEPS).toLong()
+            else -> 0L
+        }
         if (ns == holdNs) return
         holdNs = ns
         lock.withLock { opened.signalAll() }
@@ -118,8 +140,9 @@ internal class MapDrawGate {
      *  the front of the queue runs right after that. */
     fun stepped(frameNs: Long) {
         if (holdNs == 0L) return
-        val roomNs = (AppTune.value("driveShowMs", SHOW_MS).coerceIn(0.0, 100.0) * 1e6).toLong()
-        val show = showAtNs(frameNs, phaseNs, refreshNs, if (roomNs > 0L) stepNs + roomNs else 0L)
+        val roomMs = if (stepNs > 0L) AppTune.value("driveShowMs", SHOW_MS) else AppTune.value("gestureShowMs", HAND_SHOW_MS)
+        val roomNs = (roomMs.coerceIn(0.0, 100.0) * 1e6).toLong()
+        val show = showAtNs(frameNs, phaseNs, refreshNs, if (roomNs > 0L) (if (stepNs > 0L) stepNs else handNs) + roomNs else 0L)
         val msg = Message.obtain(main) { open(show) }
         msg.isAsynchronous = true // a pending layout pass does not hold it
         main.sendMessageAtFrontOfQueue(msg)
@@ -134,6 +157,7 @@ internal class MapDrawGate {
     /** On the render thread: returns once the camera has stepped since the last frame, or the hold is
      *  over, counted from the last return, so the time the frame took is part of it. */
     fun await() = lock.withLock {
+        if (drawing) drew?.invoke(System.nanoTime() - goNs)
         try {
             while (steps == drawn) {
                 val left = goNs + holdNs - System.nanoTime()
@@ -143,7 +167,8 @@ internal class MapDrawGate {
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        showNs = if (steps != drawn) stepShowNs else AT_ONCE
+        drawing = steps != drawn
+        showNs = if (drawing) stepShowNs else AT_ONCE
         drawn = steps
         goNs = System.nanoTime()
     }
@@ -168,6 +193,10 @@ internal class MapDrawGate {
          *  itself and the longer a frame takes (14 ms at 30 a second on a Pixel 8 Pro, 19 in a
          *  picture-in-picture window). A picture that is later is shown when it is ready. */
         const val SHOW_MS = 16.6
+
+        /** The same for a gesture: the picture follows the finger, so it gets the step's time and little
+         *  more. */
+        const val HAND_SHOW_MS = 4.0
 
         /** The refresh rate asked of the screen while the camera is paced. Every step is then a whole
          *  refresh, and the app's own frame callbacks come half as often as at 120. */

@@ -29,6 +29,7 @@ What Vela Maps does today, one line per feature. How each one works is in [SPEC.
   when the fingers lift.
 - A flick on the map throws it on and slows like a list. A pinch thrown while moving pans and zooms as one.
   "Smooth zoom" off goes back to the older gestures.
+- The map moves at an even rate under your fingers, and the phone speeds up for it at once.
 - "Keep north up" stops the map turning: no two-finger rotation, and the map stays north-up while
   you drive, with or without a route, on the phone and in Android Auto.
 - A layers button opens a panel of picture tiles: the map type (the Vela, Bright, Positron, Fiord
