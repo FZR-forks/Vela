@@ -659,6 +659,10 @@ Each says what a check would look at. Take one off the list when it has been see
 
 #### The drive's map
 
+- MapLibre 13.8.1 in place of 13.6.1: unit tests, and light, dark and tilted views and 3D buildings on
+  an emulator whose software graphics draw no map text. Check on a phone that names, shields and
+  place icons look as they did, a drive with the arrow, satellite, a downloaded region with the
+  phone offline, and the car screen's map (`MapSnapshotter`).
 - The timed-prompt pills (SPEC 10.2, `TimedPromptButton`): the shade across Dismiss or Switch.
   Seen on the heads-up card, a forced faster-route offer and a forced stop offer on an Android 14
   emulator, light and dark, with the missing-voice card staying until answered. Check on a phone
