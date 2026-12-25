@@ -3908,15 +3908,12 @@ class MapViewModel @Inject constructor(
         if (la != null && ln != null) {
             val pt = LatLng(la, ln)
             _state.update { it.copy(center = pt, centerZoom = link.zoom) }
-            viewModelScope.launch {
-                // Only a directions link pairs a name with that place's own coordinate. A place
-                // or geo: link's point can be the sharer's map center or a "near here" hint.
-                val place = (if (link.directions) linkPin(link) else null)
-                    ?: runCatching { dataSource.reverseGeocode(pt) }.getOrNull()?.copy(location = pt)
-                    ?: Place(id = "pin:$la,$ln", name = appContext.getString(R.string.mapvm_dropped_pin), location = pt)
-                selectPlace(place)
-                routeToSelected()
-            }
+            // Only a directions link pairs a name with that place's own coordinate. A place
+            // or geo: link's point can be the sharer's map center or a "near here" hint.
+            val named = if (link.directions) linkPin(link) else null
+            selectPlace(named ?: unnamedPin(pt), lookup = named != null)
+            routeToSelected()
+            nameTripPins()
         } else {
             val q = link.query ?: return
             openDirectionsOnResult = true
@@ -3933,6 +3930,27 @@ class MapViewModel @Inject constructor(
         return Place(id = "pin:$la,$ln", name = name, location = LatLng(la, ln))
     }
 
+    /** A bare point of a link, before its address is known ([isUnnamedPin]). */
+    private fun unnamedPin(at: LatLng) = Place(id = "pin:${at.lat},${at.lng}", name = appContext.getString(R.string.mapvm_dropped_pin), location = at)
+    private fun isUnnamedPin(p: Place?) = p != null && p.id.startsWith("pin:") && p.name == appContext.getString(R.string.mapvm_dropped_pin)
+
+    /** The addresses of a link trip's bare points, asked for once its route is under way: a route
+     *  needs the points alone, and used to wait for their names. Each name lands on the place as
+     *  it still stands, wherever the trip holds it. */
+    private fun nameTripPins() {
+        val s = _state.value
+        (listOfNotNull(s.selected, s.directionsOrigin) + s.directionsWaypoints).filter(::isUnnamedPin).distinctBy { it.id }.forEach { pin ->
+            viewModelScope.launch {
+                val found = runCatching { dataSource.reverseGeocode(pin.location) }.getOrNull() ?: return@launch
+                fun named(p: Place): Place = if (p.id == pin.id && isUnnamedPin(p)) p.copy(name = found.name, address = p.address ?: found.address, addressAt = p.addressAt ?: found.addressAt) else p
+                _state.update { st ->
+                    st.copy(selected = st.selected?.let(::named), directionsOrigin = st.directionsOrigin?.let(::named), directionsWaypoints = st.directionsWaypoints.map(::named))
+                }
+                _state.value.selected?.takeIf { it.id == pin.id }?.let { rememberRecentPlace(SavedPlace.of(it).copy(bare = true)) }
+            }
+        }
+    }
+
     /** One place of a directions link: a name with its own coordinate is used as it is, a bare
      *  coordinate becomes a pin with its address looked up, and a name or address is searched
      *  near [near] and its first hit taken. An address the search does not carry is asked of
@@ -3942,12 +3960,7 @@ class MapViewModel @Inject constructor(
         linkPin(o)?.let { return it }
         val la = o.lat; val ln = o.lng
         if (la != null && ln != null) {
-            val pt = LatLng(la, ln)
-            // A trip of many bare points can wait for each name (Nominatim, when it answers, can
-            // be spaced a second apart): a point not named by LINK_PIN_NAME_MS is a dropped pin,
-            // still found.
-            return runCatching { kotlinx.coroutines.withTimeoutOrNull(LINK_PIN_NAME_MS) { dataSource.reverseGeocode(pt) } }.getOrNull()?.copy(location = pt)
-                ?: Place(id = "pin:$la,$ln", name = appContext.getString(R.string.mapvm_dropped_pin), location = pt)
+            return unnamedPin(LatLng(la, ln)) // named once the trip is being routed (nameTripPins)
         }
         val q = o.query?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val bias = plausibleBias(near)
@@ -4069,7 +4082,7 @@ class MapViewModel @Inject constructor(
             android.util.Log.i("VelaLink", "trip link: ${stops.size} of ${mids.size} stop(s) found, start ${if (start == null) "here" else if (startPlace != null) "found" else "not found"}, in ${android.os.SystemClock.elapsedRealtime() - t0} ms")
             val chosenMode = _state.value.travelMode // the mode tabs work while the places load
             // The destination's sheet behind the chooser, as any directions has (Back returns to it).
-            selectPlace(dest)
+            selectPlace(dest, lookup = !isUnnamedPin(dest))
             _state.update {
                 it.copy(
                     directionsOpen = true, directionsReversed = false, directionsOrigin = startPlace, directionsWaypoints = stops,
@@ -4095,6 +4108,7 @@ class MapViewModel @Inject constructor(
                 LinkTrip.asking.value = v.nextMissing()
             }
             route(chosenMode)
+            nameTripPins()
         }
     }
 
@@ -4169,7 +4183,7 @@ class MapViewModel @Inject constructor(
             fetchStopDepartures(p)
         }
         backfillOfflineAddress(p)
-        rememberRecentPlace(SavedPlace.of(p).let { if (lookup) it else it.copy(bare = true) })
+        if (!isUnnamedPin(p)) rememberRecentPlace(SavedPlace.of(p).let { if (lookup) it else it.copy(bare = true) }) // a link's bare point once it has a name (nameTripPins)
         showViewedCopy(p)
     }
 
@@ -7481,7 +7495,7 @@ class MapViewModel @Inject constructor(
     fun selectRoute(index: Int) {
         val picked = _state.value.routes.getOrNull(index) ?: return
         _state.update { it.copy(activeRoute = picked) }
-        if (!picked.provisional) return
+        if (!picked.provisional || picked.early) return // the fetch under way brings an early one's turns
         namingJob?.cancel()
         namingJob = viewModelScope.launch {
             val result = nameIfNeeded(picked)
@@ -7510,10 +7524,22 @@ class MapViewModel @Inject constructor(
      *  on-device). Its own polyline endpoints are the origin + destination. Best-effort. */
     private suspend fun nameIfNeeded(route: app.vela.core.model.Route): app.vela.core.model.Route {
         if (!route.provisional) return route
+        if (route.early) {
+            // Its own fetch is putting the turns together: the route that takes this one's place
+            // is the answer. Only when that never comes is the line named by itself.
+            kotlinx.coroutines.withTimeoutOrNull(EARLY_ROUTE_WAIT_MS) { routeJob?.join() }
+            _state.value.activeRoute?.takeIf { !it.early }?.let { return if (it.provisional) nameIfNeeded(it) else it }
+        }
         val o = route.polyline.firstOrNull() ?: return route.copy(provisional = false)
         val d = route.polyline.lastOrNull() ?: return route.copy(provisional = false)
         return runCatching { dataSource.nameRoute(route, o, d, _state.value.travelMode, _state.value.avoidTolls, _state.value.avoidHighways, _state.value.avoidFerries) }
-            .getOrNull() ?: route.copy(provisional = false)
+            .getOrNull()?.copy(early = false) ?: route.copy(provisional = false, early = false)
+    }
+
+    /** The routes to draw and time before their turns are in ([Route.early]). */
+    private fun showEarlyRoutes(routes: List<Route>, mode: TravelMode, etaKey: String) {
+        _state.update { it.copy(routes = routes, activeRoute = routes.first(), flockOnRoute = emptyList(), transit = emptyList(), transitLoading = false, status = null) }
+        shownDuration(routes)?.let { publishModeEta(etaKey, mode, formatDuration(it)) }
     }
 
     fun setTravelMode(mode: TravelMode) {
@@ -7720,10 +7746,16 @@ class MapViewModel @Inject constructor(
         fun stillWanted() = _state.value.directionsOpen && _state.value.travelMode == mode
         routeJob = viewModelScope.launch {
             try {
-                val routes = if (plan == null) dataSource.directions(origin, dest, mode, stops, s.avoidTolls, s.avoidHighways, s.avoidFerries)
-                    else dataSource.directions(origin, dest, mode, plan, s.avoidTolls, s.avoidHighways, s.avoidFerries).map { it.copy(detourPlan = plan) }
+                val fetch = coroutineContext[kotlinx.coroutines.Job]
+                var landed = false // read and written on the main thread, as the early routes are shown on it
+                val routes = if (plan == null) dataSource.directions(origin, dest, mode, stops, s.avoidTolls, s.avoidHighways, s.avoidFerries, early = { found ->
+                    viewModelScope.launch { if (!landed && fetch?.isActive == true && stillWanted()) showEarlyRoutes(found, mode, etaKey) }
+                }) else dataSource.directions(origin, dest, mode, plan, s.avoidTolls, s.avoidHighways, s.avoidFerries).map { it.copy(detourPlan = plan) }
                 ensureActive()
                 if (!stillWanted()) return@launch // backed out / switched mode mid-fetch — don't resurrect it
+                landed = true
+                // One of the other routes picked while the turns were being put together stays the pick.
+                val pick = _state.value.let { st -> st.activeRoute?.takeIf { it.early && it !== st.routes.firstOrNull() } }
                 _state.update {
                     it.copy(
                         routes = routes,
@@ -7749,7 +7781,8 @@ class MapViewModel @Inject constructor(
                 // ABBREVIATED steps + an ETA over un-snapped geometry — so the pre-nav preview showed
                 // wrong turns/ETA that only "corrected" when Start named it. Name it NOW (OSRM snap +
                 // re-applied traffic), exactly as picking an alternate does, so preview == nav.
-                if (routes.firstOrNull()?.provisional == true) selectRoute(0)
+                val picked = pick?.let { p -> routes.indexOfFirst { it.polyline == p.polyline } }?.takeIf { it > 0 } ?: 0
+                if (picked > 0 || routes.firstOrNull()?.provisional == true) selectRoute(picked)
                 if (routes.isNotEmpty() && stops.isEmpty() && plan == null) offerSavedRoutes(origin, dest, mode, s.avoidTolls, s.avoidHighways, s.avoidFerries, ::stillWanted)
                 if (routes.isNotEmpty() && plan == null && mode == TravelMode.DRIVE && !s.avoidTolls && app.vela.ui.TollOption.on.value) {
                     offerNoTollRoute(origin, dest, mode, stops, s.avoidHighways, s.avoidFerries, ::stillWanted)
@@ -7889,8 +7922,12 @@ class MapViewModel @Inject constructor(
     ) {
         noTollJob?.cancel()
         noTollJob = viewModelScope.launch {
-            val avoiding = runCatching { dataSource.directions(origin, dest, mode, stops, true, avoidHighways, avoidFerries) }
-                .getOrDefault(emptyList()).firstOrNull() ?: return@launch
+            // Google's line alone says whether the fastest route has tolls, and most trips end
+            // there. The way without them is built when it is picked, as any of the other routes.
+            val avoiding = (if (!app.vela.ui.GoogleFree.on.value && app.vela.core.data.RoutingPrefs.googleTraffic)
+                runCatching { dataSource.tollFreeLine(origin, dest, stops, avoidHighways, avoidFerries) }.getOrNull()
+            else runCatching { dataSource.directions(origin, dest, mode, stops, true, avoidHighways, avoidFerries) }.getOrDefault(emptyList()).firstOrNull())
+                ?: return@launch
             ensureActive()
             val latest = _state.value.routes
             if (latest.isEmpty() || !stillWanted()) return@launch
@@ -8054,6 +8091,7 @@ class MapViewModel @Inject constructor(
      *  it, the camera count and the camera detours. A one-tap Start from the place sheet waits for
      *  it, so the drive's fly-in does not share the CPU with it. */
     suspend fun awaitRouteWork(capMs: Long = 3000L) {
+        if (_state.value.activeRoute?.early == true) kotlinx.coroutines.withTimeoutOrNull(EARLY_ROUTE_WAIT_MS) { routeJob?.join() }
         kotlinx.coroutines.withTimeoutOrNull(capMs) { roadFeaturesJob?.join(); flockRouteJob?.join() }
     }
     private fun cancelRouteAlternatives() {
@@ -12795,8 +12833,8 @@ class MapViewModel @Inject constructor(
         private const val LINK_VIAS_MAX = 12
         /** How long one place of a link's trip may take to look up before it counts as not found. */
         private const val LINK_PLACE_TIMEOUT_MS = 8_000L
-        /** A bare point's name in a link, under [LINK_PLACE_TIMEOUT_MS] so the point is kept. */
-        private const val LINK_PIN_NAME_MS = 6_000L
+        /** How long a Start tapped on an early route waits for that route's own fetch. */
+        private const val EARLY_ROUTE_WAIT_MS = 12_000L
         private const val ROUTING_OFFER_DONE = "routing_offer_done"
         const val TRIP_AUTO_CLEAR = "trip_auto_clear"
         const val KEY_DISMISSED = "dismissed"

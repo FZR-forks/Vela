@@ -1213,6 +1213,20 @@ Google is off when `NoGoogle.enabled` is set ("Use Vela without Google") or
 `RoutingPrefs.googleTraffic` is false ("Live traffic only when I tap", until Show traffic is
 tapped).
 
+**The early route.** Google's whole answer lands well before the turns are put together: on one
+trip across Davis on an emulator, 0.4 s against 1.3 s. A planning fetch hands it to the caller at
+once (`directions(early = ...)`, dial `earlyRoute`): the same routes the finished list will hold,
+fastest first, look-alikes dropped, at most `MAX_ROUTES`, marked `Route.early` and provisional.
+With Google off the open router's answer is handed over instead. A reroute, a fetch under a
+deadline and a fetch whose avoids Google was not told of hand over nothing. The map draws the line
+and the chooser shows its time; the step list opens once the finished routes take their place. A
+route picked among the early ones stays picked, found again by its line. Start on an early route
+waits for its fetch, at most `EARLY_ROUTE_WAIT_MS` (12 s), and then names the line by itself.
+
+`VelaDirections` logs one `waited:` line per fetch: how long each step kept the next one waiting
+(open router, google, turn check, steps, choice, names, last turn) and when the early route was
+handed over.
+
 Other modes:
 
 - Walking: the open foot router. Google's walk is offered only when at least 15% shorter (4.3).
@@ -2221,8 +2235,11 @@ through what the plan avoided. They apply to DRIVE.
   note only when every route carries it.
 - No-toll option (`TollOption`, on by default). For a drive with the Avoid tolls chip off and no
   link plan, the chooser asks once more for the same trip with tolls avoided
-  (`MapViewModel.offerNoTollRoute`), after the first routes are on screen. Google's reply marks a
-  tolled route itself (`advisories`, 3.4) but names no way round, and its avoid flag changes the
+  (`MapViewModel.offerNoTollRoute`), after the first routes are on screen. With Google on that is
+  one Google request (`MapDataSource.tollFreeLine`) and nothing is built: most trips have no toll
+  and end there, and the route it finds is provisional, built when it is picked. With Google off it
+  is a whole fetch.
+  Google's reply marks a tolled route itself (`advisories`, 3.4) but names no way round, and its avoid flag changes the
   route only when the fastest one uses a toll road, so `TollCompare.plan` reads the answer. An
   avoiding route Google still marks as tolled could not avoid them and says nothing. The avoiding route running the same way as the fastest
   (`SavedRoutes.sameWay`, both ways, each sample held first to the segments next to the last one's)
@@ -7068,7 +7085,8 @@ when the feature ids match. Two requests at most.
   coordinate), each with its own spinner, check or warning (`LinkTrip`, a holder the card reads
   because MapScreen takes no new parameter). `linkPlace` looks the destination up near the user,
   then the start and every stop together near the destination: a name with its own coordinate as
-  it is, a bare coordinate reverse-geocoded, a name or address by search, an address the search
+  it is, a bare coordinate as a pin whose address is asked for once the route is under way
+  (`nameTripPins`), a name or address by search, an address the search
   does not carry by the autocomplete geocoder, and with no connection the downloaded places and
   addresses. Each lookup has `LINK_PLACE_TIMEOUT_MS` (8 s) and then counts as not found
   (`linkPlaceWithin`, on an unstructured scope so a blocked request is abandoned): a name nothing
@@ -9932,8 +9950,8 @@ OpenStreetMap's own station objects decide.
   the third (no Start button on the list). Tapping any trip in the list draws that trip on the map
   and opens its dedicated route detail view (`transitDetail` in `MapUiState`), replacing the list,
   mode tabs, filter menus and top endpoints card until closed or backed out of. While the list
-  loads the camera frames the trip's own points (start, stops, destination). With the Google-style
-  picker on, the transit tab keeps the classic body under the picker's header.
+  loads the camera frames the trip's own points, as in every mode (10.2, Framing a trip). With the
+  Google-style picker on, the transit tab keeps the classic body under the picker's header.
 - The transit route detail view (`TransitTimeline`) shows the trip's full `TripLines` summary and a
   close button in its header, a sticky bottom bar with the Start button on the left and arrival
   time plus duration on the right (the same Start bar shows when the detail sheet is minimized),
@@ -10706,6 +10724,13 @@ reuses it.
   - The clock restarts on its `restartKey` or a new duration, never on a recomposition. `held`
     stops it and it resumes where it stopped. Both controls carry `dpadHighlight`, and OK on
     either acts.
+- Framing a trip (`TripFit`). As directions open the map flies (`FLIGHT_MS`, 500 ms) to the trip's
+  own points, start, stops and destination, so the tiles the route needs are on their way before
+  the route is. It flies again when the line or the picked transit trip needs another picture: it
+  leaves the framed box by more than `GROW` (4% of the box's longer side) or is more than `SHRINK`
+  (15%) smaller, or the strip of free map changed. A route whose turns arrive after its line, and a
+  start that moves with the fix, leave the map alone. Past 12 degrees of latitude or 14 of longitude
+  the trip's end is framed at zoom 9.
 - In landscape, route and drive chrome is a left column. Both sheets, the route pickers, the
   endpoints card, the turn card and the nav bar take a start alignment plus
   `landscapeColumn(...)`, which caps the width at `sidePanelWidth()` and pads the display cutout
@@ -12418,9 +12443,9 @@ a number is the compiled default.
   bundle sets it above 0. A caller waits its turn and none is dropped; one canceled while it
   waits uses no turn. `nominatimOff` makes no lookup and answers null, as a
   failed lookup does: a pin Google did not name takes the packs' street, else reads "Dropped
-  pin", and a house-number tap keeps its number without a street. A link's bare point waits for its name at most `LINK_PIN_NAME_MS` (6 s), inside the
-  link's 8 s per place (`LINK_PLACE_TIMEOUT_MS`), and stays a dropped pin after it, so a trip of
-  many points still finds every one.
+  pin", and a house-number tap keeps its number without a street. A link's bare points are routed
+  as they are and named afterwards (`nameTripPins`), so a trip of many points waits for none of
+  their names.
 
 #### Daily health check
 
@@ -12612,6 +12637,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveZoomCity` | 16.05 (`ZOOM_CITY`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's city zoom; read every frame |
 | `driveZoomFast` | 15.45 (`ZOOM_FAST`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's fast-road zoom; read every frame |
 | `driveZoomTurn` | 16.4 (`ZOOM_TURN`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's zoom near the next turn; read every frame |
+| `earlyRoute` | 1 | switch | remote+adb | `DirectionsDials.kt` | a planned route's line and time are shown as Google's answer lands, before its turns are put together (4.1, The early route); 0 waits for the turns |
 | `exitEarly` | 1 | switch | remote+adb | `VoiceDials.kt` | a drive's two-mile line before a freeway exit at the end of a long stretch (4.6, Guidance); 0 turns it off |
 | `exitEarlyM` | 3200 (`EXIT_EARLY_M`) | 1600 to 5000 | remote+adb | `VoiceDials.kt` | meters before the exit the two-mile line is said |
 | `exitEarlyMps` | 22.2 (`EXIT_EARLY_MPS`) | 0 to 40 | remote+adb | `VoiceDials.kt` | the slowest the car may be going, in m/s, for the two-mile line |

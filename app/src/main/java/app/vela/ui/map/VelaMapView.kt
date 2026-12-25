@@ -1690,8 +1690,7 @@ fun VelaMapView(
     val startFramed = remember { openZoom != null && cameraTarget != null }
     var lastCameraTarget by remember { mutableStateOf<LatLng?>(if (startFramed) cameraTarget else null) }
     var lastInsetPx by remember { mutableStateOf(if (startFramed) 0 else -1) }
-    var lastFittedRouteKey by remember { mutableStateOf<Int?>(null) }
-    var lastFittedTransitKey by remember { mutableStateOf<Int?>(null) }
+    val tripFit = remember { TripFit() }
     // Whole-trip coords for the chooser fit; during transit NAV the fit narrows to the guided
     // leg's own coords (falling back to the whole trip when a leg carries no geometry).
     val transitPrevCoords = remember(transitPreview, transitNavLeg) {
@@ -6380,6 +6379,8 @@ fun VelaMapView(
             val cp = map.cameraPosition
             cp.target?.let { t -> ResultCamera.View(t.latitude, t.longitude, cp.zoom, cp.bearing, cp.tilt) }
         }
+        val tripLine = if (routePolyline.size >= 2) routePolyline else transitFitCoords
+        if (tripLine.size < 2 && !navMode) tripFit.reset()
         when {
             // A recenter TAP always wins — even if we're already on the target (the
             // `target != lastCameraTarget` guard below used to swallow it after a manual pan) or a
@@ -6534,67 +6535,28 @@ fun VelaMapView(
                 }
             }
 
-            // Keyed on the insets too, not just the geometry: minimizing the chooser shrinks the
-            // bottom inset, and re-running the fit then re-frames the route CLOSER over the freed
-            // map (user 2026-07-14); the top-card measurement landing a frame late corrects the
-            // same way instead of leaving a fit that ignored it.
-            // AUDIT FIX 2 (2026-07-15): this branch stays MATCHED during nav but its body is a
-            // no-op swallow - once the nav camera detached (Overview tap, a mid-drive pan), the
-            // nav follow branch above stopped matching and evaluation fell through HERE, whose
-            // key always mismatches in nav (the chooser insets are gone), so the next ~1 Hz
-            // recomposition fired an uninvited 800 ms whole-route flight: mid-drive pans got
-            // yanked to a route overview, reroutes-while-detached teleported the view, and the
-            // Overview tap raced its own dedicated fit (two flights, loser canceled mid-air) -
-            // the "intermittent" transition hitch. Matched-but-swallowed (not !navMode on the
-            // condition) so the branches BELOW stay unreachable during nav, same pattern as the
-            // nav follow branch's own pre-engage swallow.
-            routePolyline.size >= 2 &&
-                (navMode || (routePolyline.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraLeftInsetPx * 13 + cameraTopInsetPx) != lastFittedRouteKey) -> {
-                if (!navMode) { // in-nav framing is owned by the follow ticker + navOverviewTick
-                    lastFittedRouteKey = routePolyline.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraLeftInsetPx * 13 + cameraTopInsetPx
-                    val builder = MLLatLngBounds.Builder()
-                    routePolyline.forEach { builder.include(MLLatLng(it.lat, it.lng)) }
-                    // Reserve room at the bottom for the directions panel AND at the top for the
-                    // endpoints card, so the route's start/end frame in the VISIBLE strip between
-                    // them instead of hiding behind either (user 2026-07-14).
-                    val fp = fitPaddingBeside(map.width.toInt(), map.height.toInt(), cameraLeftInsetPx, cameraTopInsetPx, cameraBottomInsetPx, 140, mapButtonsPx)
-                    val bounds = builder.build()
-                    // A continental trip fit zooms out until nothing has context; past ~12 degrees
-                    // of span, frame the DESTINATION area instead - the end point is the part worth
-                    // seeing (user 2026-07-14), and the route line still leads off-screen toward it.
-                    val huge = bounds.latitudeSpan > 12.0 || bounds.longitudeSpan > 14.0
-                    runCatching {
-                        if (huge) {
-                            val end = routePolyline.last()
-                            flightDepth[0]++
-                            map.animateCamera(
-                                CameraUpdateFactory.newLatLngZoom(MLLatLng(end.lat, end.lng), 9.0), 800, flightCb(),
-                            )
-                            return@runCatching
-                        }
-                        flightDepth[0]++
-                        map.animateCamera(
-                            CameraUpdateFactory.newLatLngBounds(bounds, fp[0], fp[1], fp[2], fp[3]), 800, flightCb(),
-                        )
-                    }
-                }
-            }
+            // A trip is framed: its ends as directions open, the route's line or the transit trip's
+            // legs when they come, and again when the chooser or the top card gives or takes room
+            // (TripFit decides when the picture would change). In a drive the line's branch still
+            // matches and does nothing, so no branch below can take the camera from a drive whose
+            // follow is off (Overview, a pan by hand).
+            navMode && routePolyline.size >= 2 -> Unit
 
-            // Transit itinerary preview fit (issue #233): frame the expanded row's legs in the
-            // visible strip between the endpoints card and the chooser, once per (itinerary,
-            // insets) - the same grammar as the route fit above. routePolyline is empty in
-            // transit mode, so the branches never compete.
-            transitFitCoords.size >= 2 &&
-                (transitFitCoords.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraTopInsetPx) != lastFittedTransitKey -> {
-                lastFittedTransitKey = transitFitCoords.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraTopInsetPx
-                val builder = MLLatLngBounds.Builder()
-                transitFitCoords.forEach { builder.include(MLLatLng(it.lat, it.lng)) }
+            tripFit.moves(tripLine, cameraLeftInsetPx, cameraTopInsetPx, cameraBottomInsetPx) -> {
+                val tripBox = tripFit.framed ?: return@AndroidView
+                // The place's own fly-to is spent, or the next pass would fly in on it.
+                lastCameraTarget = cameraTarget ?: lastCameraTarget
+                // Room at the bottom for the chooser and at the top for the endpoints card, so the
+                // trip sits in the strip between them.
                 val fp = fitPaddingBeside(map.width.toInt(), map.height.toInt(), cameraLeftInsetPx, cameraTopInsetPx, cameraBottomInsetPx, 140, mapButtonsPx)
                 runCatching {
                     flightDepth[0]++
-                    map.animateCamera(
-                        CameraUpdateFactory.newLatLngBounds(builder.build(), fp[0], fp[1], fp[2], fp[3]), 800, flightCb(),
-                    )
+                    // A continental trip has no context at the zoom that fits it: past about 12
+                    // degrees its end is framed, with the line leading off the screen.
+                    val end = tripLine.last()
+                    val update = if (tripBox.latSpan > 12.0 || tripBox.lngSpan > 14.0) CameraUpdateFactory.newLatLngZoom(MLLatLng(end.lat, end.lng), 9.0)
+                    else CameraUpdateFactory.newLatLngBounds(MLLatLngBounds.from(tripBox.north, tripBox.east, tripBox.south, tripBox.west), fp[0], fp[1], fp[2], fp[3])
+                    map.animateCamera(update, TripFit.FLIGHT_MS, flightCb())
                 }
             }
 
