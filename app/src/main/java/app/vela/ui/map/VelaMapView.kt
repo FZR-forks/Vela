@@ -417,6 +417,7 @@ private const val PREVIEW_LAYER = "vela-preview"
 /** Camera-bearing damping (issue #251). Heavy while the camera is essentially tracking a straight
  *  road, so digitization wiggle does not rotate the map; quick once the error is turn-sized. */
 private const val NAV_IDLE_TICK_MS = 120L
+private const val PRE_ENGAGE_PAD_TAU_S = 0.25 // how fast the arrow makes room for the chrome before it is on the route
 // Standing still (under 0.5 m/s), the free-drive camera ignores target moves smaller than this.
 private const val FOLLOW_STILL_DEADBAND_M = 2.0
 /** The free-drive follow turns heading-up once its speed, averaged over this many seconds, passes
@@ -556,6 +557,12 @@ private const val TRANSIT_RAIL = "#7B8FA6"   // heavy rail: muted steel blue (ma
 private const val TRANSIT_SUBWAY = "#12B5A5" // subway fallback when a feed omits line colors
 private const val TRANSIT_TRAM = "#D93025"   // tram fallback when a feed omits line colors (Google Maps transit red)
 
+/** The stop search's view ([StopFrame]): how long its sheet may take to come to rest, looked at
+ *  every [STOP_SHEET_SETTLE_MS], and the closest zoom a place just ahead is framed at. */
+private const val STOP_SHEET_SETTLE_STEPS = 12
+private const val STOP_SHEET_SETTLE_MS = 50L
+private const val STOP_FRAME_MAX_ZOOM = 15.5
+
 /** A tappable search-result pin on the map. [prominence] (0 = unknown/low) drives the ambient dot's
  *  size + keep-distance so anchor stores read bigger and show from farther, Google-style. */
 data class MapMarker(
@@ -565,7 +572,19 @@ data class MapMarker(
     val areaZoom: Double? = null,
     /** Google's language-independent type (`Place.placeType`), which picks the icon first. */
     val placeType: String? = null,
+    /** A place found for a stop during a drive: the time it adds, in its bubble. */
+    val stopLabel: String? = null,
+    /** The found place being looked at: drawn blue and placed before the others. */
+    val picked: Boolean = false,
 )
+
+/** What the map frames for the stop search ([StopFinder]): [points], at once ([cut]) or in a glide.
+ *  With [only], nothing moves when that place is already in the clear part of the map. A new [tick]
+ *  is a new request. */
+class StopFrame(val tick: Int, val points: List<LatLng>, val only: LatLng? = null, val cut: Boolean = false) {
+    override fun equals(other: Any?): Boolean = other is StopFrame && other.tick == tick
+    override fun hashCode(): Int = tick
+}
 
 /** What the results fit keys on: the [lead] markers it frames, without their fuel prices. Prices
  *  (UK, SPEC 5.8) and the later pages of a search land after the results are up and must not
@@ -981,6 +1000,7 @@ fun VelaMapView(
     topographyOn: Boolean = false, // terrain-relief hillshade; OFF by default (Google-style)
     previewTarget: LatLng?,
     navOverviewTick: Int = 0, // bumped by the in-nav Overview button — fly the camera out to the whole route
+    stopFrame: StopFrame? = null, // the stop search's view (StopFinder); null while none is open
     navRecenterTick: Int = 0, // bumped by the nav Re-center button — drop the pinch zoom/tilt overrides back to auto
     // Reports whether a manual pinch/shove override is active during nav (true on set, false on
     // clear) so the screen can show Re-center for a zoomed-but-still-following camera (issue #238).
@@ -3644,6 +3664,51 @@ fun VelaMapView(
         }
     }
 
+    // THE STOP SEARCH'S VIEW (StopFinder, SPEC 4.11): the found places and the road to them, flat and
+    // north-up, between the turn card and the search's own sheet. The view model marked the camera
+    // detached, so the follow is out of the way, and Re-center or closing the search gives it back.
+    // A turned phone is a different clear part, so it frames again.
+    val stopFrameTurn = androidx.compose.ui.platform.LocalConfiguration.current.orientation
+    LaunchedEffect(stopFrame, mapRef != null, stopFrameTurn) {
+        val f = stopFrame ?: return@LaunchedEffect
+        val map = mapRef ?: return@LaunchedEffect
+        if (!navMode || f.points.isEmpty()) return@LaunchedEffect
+        overviewLive[0] = false
+        // The sheet slides in and grows with its rows: frame against where it comes to rest.
+        var top = -1
+        for (i in 0 until STOP_SHEET_SETTLE_STEPS) {
+            val now = StopFinderEdge.topPx.intValue
+            if (now > 0 && now == top) break
+            top = now
+            kotlinx.coroutines.delay(STOP_SHEET_SETTLE_MS)
+        }
+        val dens = context.resources.displayMetrics.density
+        val w = map.width.toInt()
+        val h = map.height.toInt()
+        val pad = StopFinderEdge.padding(w, h, leftInsetHolder.value, NavChromeEdges.bannerBottomPx, StopFinderEdge.topPx.intValue, dens)
+        f.only?.let { at ->
+            val p = map.projection.toScreenLocation(MLLatLng(at.lat, at.lng))
+            if (p.x >= pad[0] && p.x <= w - pad[2] && p.y >= pad[1] && p.y <= h - pad[3]) return@LaunchedEffect
+        }
+        val b = MLLatLngBounds.Builder()
+        f.points.forEach { b.include(MLLatLng(it.lat, it.lng)) }
+        runCatching {
+            // The puck-low top padding would skew a bounds fit; the follow puts it back itself.
+            map.moveCamera(CameraUpdateFactory.paddingTo(0.0, 0.0, 0.0, 0.0))
+            val fit = map.getCameraForLatLngBounds(b.build(), pad, 0.0, 0.0) ?: return@runCatching
+            val cam = org.maplibre.android.camera.CameraPosition.Builder(fit).zoom(minOf(fit.zoom, STOP_FRAME_MAX_ZOOM)).bearing(0.0).tilt(0.0).build()
+            // From the follow this crosses many zoom levels, each with its own tiles: it cuts, as
+            // the overview does. From one place to the next it glides.
+            if (f.cut) {
+                map.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
+                cutReveal()
+            } else {
+                flightDepth[0]++
+                map.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 500, flightCb())
+            }
+        }
+    }
+
     // Center on the user ONCE per session, the moment the map AND the first fix are both ready. A cold
     // launch gets this for free, but a crash relaunch restores MapLibre's last (wide) camera and the
     // seeded center doesn't reliably override it (user 2026-07-12: "came back zoomed to the whole US;
@@ -3818,6 +3883,8 @@ fun VelaMapView(
         var lastNanos = 0L
         var paceReadNs = 0L
         var paceHand = false
+        var paceRest = false
+        val restPx = floatArrayOf(Float.NaN, Float.NaN) // the arrow on screen last step, while the view rests
         var paceNs = 0L
         var paceHz = 60f
         kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { drawGate.hold(0L) }
@@ -3854,7 +3921,17 @@ fun VelaMapView(
             val hand = pinchFollows[0]
             val paced = lastNanos != 0L && navPuck.engaged && navFollowingHolder.value && !shoving[0] &&
                 (hand || (!scaling[0] && !twoDown[0]))
-            if (!paced) drawGate.hold(0L) else {
+            // A map that has left the car and stands still steps at the same rates: only the arrow moves.
+            // Asked on every display frame, so whatever moves the camera next is drawn at the full rate.
+            val resting = !paced && lastNanos != 0L && navPuck.engaged && !navFollowingHolder.value && !shoving[0] &&
+                !scaling[0] && !twoDown[0] && !drawGate.underHand && navPuck.rest.still(mapRef?.cameraPosition, now) &&
+                app.vela.ui.AppTune.on("driveRest", true)
+            if (resting != paceRest) {
+                paceRest = resting
+                paceReadNs = 0L
+                restPx.fill(Float.NaN)
+            }
+            if (!paced && !resting) drawGate.hold(0L) else {
                 if (hand != paceHand || now - paceReadNs > 1_000_000_000L) {
                     paceReadNs = now
                     paceHand = hand
@@ -3862,7 +3939,7 @@ fun VelaMapView(
                     // A picture-in-picture window is small: what moves in it moves few pixels.
                     paceNs = navPuck.pacer.stepNs(paceHz, HeatCap.warm || navPuck.framer.pip, hand)
                     drawGate.hold(paceNs)
-                    drawGate.readScreen(mapView.display, paceHz)
+                    if (paced) drawGate.readScreen(mapView.display, paceHz)
                 }
                 drawGate.hold(paceNs)
                 if (!DriveFramePacer.due(now - lastNanos, paceNs, paceHz)) continue
@@ -4466,7 +4543,17 @@ fun VelaMapView(
                             idleFrames = 0
                         } else {
                             val scr = cam.projection.toScreenLocation(MLLatLng(pt.lat, pt.lng))
-                            showPuck(style, pt, scr.x, scr.y, navPuck.displayBearing.toDouble(), live.bearing, live.tilt)
+                            if (resting) {
+                                if (!restPx[0].isNaN() && dtRaw > 0.0) {
+                                    val was = navPuck.pacer.slow
+                                    navPuck.pacer.moved(kotlin.math.hypot(scr.x - restPx[0], scr.y - restPx[1]) / dtRaw, dtRaw)
+                                    if (navPuck.pacer.slow != was) paceReadNs = 0L
+                                }
+                                restPx[0] = scr.x; restPx[1] = scr.y
+                            }
+                            if (!resting || navPuck.rest.arrowDue(scr.x, scr.y, navPuck.displayBearing.toDouble(), now))
+                                showPuck(style, pt, scr.x, scr.y, navPuck.displayBearing.toDouble(), live.bearing, live.tilt)
+                            if (resting) drawGate.stepped(now)
                         }
                     } else dropPuckOverlay()
                 }
@@ -4492,7 +4579,7 @@ fun VelaMapView(
                 // (Dashed walk/bike lines keep their plain style - dasharray disables gradients.)
                 val piecesPending = slotState[1] >= 0 || slotState[5] >= 0
                 if (!dashHolder.value && routeCum.isNotEmpty() && routeCum.last() > 0.0 && (piecesPending || buffersReset ||
-                    kotlin.math.abs(navPuck.progressM - lastGradM[0]) > (mPerPxHolder[0] * NAV_CUT_STEP_DP).coerceIn(0.25, 8.0))
+                    kotlin.math.abs(navPuck.progressM - lastGradM[0]) > (mPerPxHolder[0] * NAV_CUT_STEP_DP).coerceIn(0.25, if (resting) RestingView.CUT_STEP_M else 8.0))
                 ) {
                     lastGradM[0] = navPuck.progressM
                     if (splitReset[0]) {
@@ -4738,9 +4825,33 @@ fun VelaMapView(
                 // engaged puck uses, so the 3D models do not fall back to the flat symbol.
                 val cam = mapRef
                 val nowMs = android.os.SystemClock.uptimeMillis()
-                if (cam != null && !hidden && navFollowingHolder.value && navStartTilting[0] && !scaling[0] && !shoving[0] && !twoDown[0] &&
+                val holds = cam != null && !hidden && navFollowingHolder.value && !scaling[0] && !shoving[0] && !twoDown[0] &&
                     nowMs >= preEngageAnimUntil[0]
-                ) {
+                // The arrow's height follows the chrome here too (FRAMING above, SPEC 4.7): a stop
+                // search opened in the lot would cover the arrow. Eased, and written only until it is there.
+                if (cam != null && holds && navStartCutMs[0] != 0L) {
+                    navPuck.framer.track(nowMs, context, cam.width.toInt(), cam.height.toInt(), navBarTopHolder.value, navNorthUpHolder.value, navDriveHolder.value && DriveCamera.wide())
+                    val live = cam.cameraPosition
+                    val left = leftInsetHolder.value.toDouble()
+                    // The padding the camera has, without the north-up slide in it.
+                    fun has(a: Int, b: Int) = live.padding?.let { (it.getOrNull(a) ?: 0.0) - (it.getOrNull(b) ?: 0.0) } ?: 0.0
+                    val padHas = has(1, 3) - (navPuck.framer.padTop(0.0) - navPuck.framer.padBottom(0.0))
+                    val leftHas = has(0, 2) - (navPuck.framer.padLeft(0.0) - navPuck.framer.padRight(0.0))
+                    val padWant = cam.height * navPuck.framer.pad
+                    if (kotlin.math.abs(padWant - padHas) > 1.0 || kotlin.math.abs(left - leftHas) > 1.0) {
+                        val step = (padWant - padHas) * (1.0 - kotlin.math.exp(-dtEase / PRE_ENGAGE_PAD_TAU_S))
+                        val pad = if (kotlin.math.abs(padWant - padHas - step) < 1.0) padWant else padHas + step
+                        cam.moveCamera(
+                            CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder(live)
+                                    .padding(navPuck.framer.padLeft(left), navPuck.framer.padTop(pad), navPuck.framer.padRight(left), navPuck.framer.padBottom(pad))
+                                    .build(),
+                            ),
+                        )
+                        idleFrames = 0
+                    }
+                }
+                if (cam != null && holds && navStartTilting[0]) {
                     val want = if (navNorthUpHolder.value) 0.0
                         else 55.0 * (1.0 - kotlin.math.exp(-(nowMs - navStartCutMs[0]) / 1000.0 / NAV_START_TILT_TAU_S))
                     // MapLibre holds the pitch under a ceiling (SPEC 4.7, Tilt). Asking again for what it
@@ -6510,7 +6621,7 @@ fun VelaMapView(
                                         .zoom(zoom)
                                         .tilt(0.0)
                                         .bearing(if (navNorthUpOn) 0.0 else brg.toDouble())
-                                        .padding(navPuck.framer.padLeft(0.0), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(0.0), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
+                                        .padding(navPuck.framer.padLeft(cameraLeftInsetPx.toDouble()), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(cameraLeftInsetPx.toDouble()), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
                                         .build(),
                                 ),
                             )
@@ -6527,7 +6638,7 @@ fun VelaMapView(
                                         else preTilt)
                                     .bearing(if (navNorthUpOn) 0.0 else brg.toDouble())
                                     // The north-up slide held where the drive left it (NavFramer.slideTarget).
-                                    .padding(navPuck.framer.padLeft(0.0), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(0.0), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
+                                    .padding(navPuck.framer.padLeft(cameraLeftInsetPx.toDouble()), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(cameraLeftInsetPx.toDouble()), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
                                     .build(),
                             ),
                             550,
@@ -11510,6 +11621,7 @@ private class NavPuck {
                                   // exactly when the resume fix needs the window big)
     val driveCam = DriveCamera()  // the drive's zoom and tilt
     val pacer = DriveFramePacer() // how often the followed camera steps
+    val rest = RestingView()      // a map that has left the car and stands still
     val framer = NavFramer()      // where the camera puts the arrow, and the zoom's pull-back (NavFraming)
 }
 
@@ -12264,12 +12376,15 @@ private fun applyData(
                 // sort key places first = wins the slot). Rated food places get the rating
                 // bubble, everything else the red category pin; bitmaps are generated on demand
                 // per style (they're theme-dependent), see PoiIcons.ensureResultIcon.
-                val iconKey = PoiIcons.resultIconKey(m.name, m.category, m.rating, m.fuelPrice, m.placeType)
-                PoiIcons.ensureResultIcon(context, style, iconKey, dark, PoiIcons.resultBubbleLabel(m.name, m.category, m.rating, m.fuelPrice, m.placeType))
+                val iconKey = if (m.stopLabel != null) {
+                    PoiIcons.ensureStopBubble(context, style, m.name, m.category, m.placeType, m.stopLabel, m.picked, dark)
+                } else PoiIcons.resultIconKey(m.name, m.category, m.rating, m.fuelPrice, m.placeType).also {
+                    PoiIcons.ensureResultIcon(context, style, it, dark, PoiIcons.resultBubbleLabel(m.name, m.category, m.rating, m.fuelPrice, m.placeType))
+                }
                 Feature.fromGeometry(Point.fromLngLat(m.location.lng, m.location.lat)).apply {
                     addStringProperty("name", m.name)
                     addStringProperty("icon", iconKey)
-                    addNumberProperty("rank", i)
+                    addNumberProperty("rank", if (m.picked) -1 else i)
                     addNumberProperty(MARKER_INDEX_PROP, i)
                 }
             },

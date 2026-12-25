@@ -9,7 +9,8 @@ import kotlin.math.max
  * and a 120 Hz screen would draw it 120 times a second for a road that moves a third of a pixel a
  * frame. The camera steps at [FPS], and at [FPS_SLOW] while little moves on screen or the phone is
  * warm ([HeatCap.warm]). A pinch that keeps following the car steps at [FPS_PINCH] throughout. A map
- * that has left the car gets every display frame.
+ * that has left the car steps at the same rates while it stands still ([RestingView]) and gets every
+ * display frame while it moves.
  */
 internal class DriveFramePacer {
     /** Little moves on screen. */

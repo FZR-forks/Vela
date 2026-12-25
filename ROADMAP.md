@@ -668,6 +668,17 @@ All of this has been seen on an emulator with software graphics and in unit test
 
 #### Trips with stops
 
+- The stop search over the map (SPEC 4.11): seen on a phone on a standing drive in Davis, with the
+  bubbles and their minutes readable over the route, and panning the map at 59 to 68 pictures a
+  second while they show. Check on a drive that it stays smooth in moving traffic, and that the
+  minutes hold up against the arrival after Add stop.
+- The arrow stays above the bar and the stop search before the car is on the route (SPEC 4.7, the
+  pre-engage camera): seen on a phone on a standing drive. Start a real one on a parking lot, open the
+  search, close it, drive off.
+- A drive's map that has left the car and stands still is drawn at the drive's pace (SPEC 4.7, Frame
+  rate, dial `driveRest`): seen on an emulator only. On a phone, compare the pictures a second
+  (`debug.vela.fps`) and the processor time with the dial at 0 and 1, with the places up and on a map
+  panned away, and check that a pan or a pinch from rest starts at once.
 - A drive resumed after its process died keeps its stops, its saved route's points and its place
   destination (SPEC 4.4, `ResumeStops`): start a trip with a stop, kill the process, resume.
 - A stop offered by a tap while driving goes when the drive ends (SPEC 4.11), and the offer

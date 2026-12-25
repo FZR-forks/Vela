@@ -2698,11 +2698,12 @@ During a drive:
 Step sheet: `NavStopsRow` always leads it. With no stops ahead it reads "Edit route" and opens
 the stops editor. With stops it also offers "Remove next", which after a `VelaDialog` confirm
 calls `applyStops(stops.drop(1))`. Title and buttons share a line only when they fit, measured.
-The mid-drive editor's Add stop applies pending edits, closes, and opens the along-route search
-(`NavSearchChips`); a pick joins the drive through `addStopDuringNav`, which puts it LAST among
-the stops still ahead (`NavSession.addStop(atEnd = true)`): the editor can drag it into place,
-and a stop that jumped the queue could not be undone without it. The tapped-place card's
-"adds N min" prices the drive with the place last too. The planning pick (`beginPickStop`) is
+The mid-drive editor's Add stop applies pending edits, closes, and opens the stop search
+(4.11). A stop added during a drive joins through `addStopDuringNav`, which puts it where the
+road reaches it among the stops still ahead (`StopOrder.slot`): before the first stop whose mark
+lies past the place's nearest point on the road still ahead, else last. A stop with no mark says
+nothing about the order. The editor drags it anywhere else. The stop search and the tapped-place
+card price the drive with the place in that same position. The planning pick (`beginPickStop`) is
 not used during a drive, because the search page is never drawn then.
 
 Closing-soon warning (`NavController.maybeWarnClosingSoon`, at nav start): each stop ahead is
@@ -4619,8 +4620,9 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   in an event on its own queue, until the camera has stepped, or for `WAIT_STEPS` (1.5) steps' time from
   the last frame's start when it does not, so fades and new tiles still land on a map that stands still.
   The camera opens it from a message at the front of the main queue, which runs after MapLibre has
-  handed the move over. The gate is off whenever the camera is not paced. The renderer is a private
-  field of `MapView`, found by its type; if it cannot be reached the map draws as MapLibre asks.
+  handed the move over. The gate is off whenever neither the camera nor a resting map is paced. The
+  renderer is a private field of `MapView`, found by its type; if it cannot be reached the map draws as
+  MapLibre asks.
 - An even gap between pictures (`MapDrawGate.showAtNs`, dial `driveShowMs`): each frame that draws a step
   carries the time it is to be shown (`eglPresentationTimeANDROID`), the first screen refresh one step's
   time and `SHOW_MS` (16.6 ms) or more after the step's display frame, less half a refresh. Shown when they were ready, steps
@@ -4634,6 +4636,16 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   length went from 83 to 97% at 30 steps a second and from 89 to 99% at 60, and the measured power from
   2.34 to 2.06 W (one run of 15 s each). In picture-in-picture 76% of the gaps are right, in a
   pinch 81%, and the browse map is back at 120 Hz within 1.5 s of a drive's end.
+- A drive's map that has left the car and stood still for `REST_NS` (300 ms) steps at the same two rates
+  (`RestingView`, dial `driveRest`), here by how fast the arrow moves on screen: the places of the stop
+  search, the overview, a map panned away and let go. The arrow is written once it has moved `MOVE_PX`
+  (1 px) or turned `TURN_DEG` (1 degree), and at least once a second, and the driven line follows it within
+  `CUT_STEP_M` (40 m) at most. The camera is looked at on every display frame, and whatever moves it brings
+  the full rate back. The screen is not asked for 60 Hz here, so that a map moved in short strokes does
+  not switch it to and fro. Without this a Pixel 8 Pro drew 120 pictures a second at z10.4, where the
+  arrow of a car at 68 km/h moves about a pixel a second. On an emulator that draws 9 a second at most
+  there, a straight road went to 0 to 3 pictures and from 103 to 35% of a core; a turning arrow is
+  written on every step.
 - The ground of a drive (`DriveGround`, dial `driveGround`) is land, parks, woods, water and roads, as on
   Google's drive. The fills that say what land is used for (commercial areas, plazas and parking lots,
   wetland, pitches and tracks, cemeteries, hospital and school grounds) leave the map with the drive's
@@ -4827,6 +4839,10 @@ Zoom to the next turn (`ZoomToTurn`, Settings > Navigation, off by default; issu
 - The pre-engage camera (the car not yet on the line, a reroute) takes the same zoom, so a
   reroute does not zoom in and back out. It turns with the GPS course at `PRE_ENGAGE_COURSE_MPS`
   (2 m/s) or more and holds its last heading below that, where the course is noise.
+  The arrow keeps its height over the chrome there as well (Framing): the loop reads the frame,
+  and while the camera's padding differs from it by more than a pixel, eases it there with a time
+  constant of `PRE_ENGAGE_PAD_TAU_S` (0.25 s), so a stop search opened on a parking lot does not
+  cover the arrow. In landscape its padding holds the left column too.
 - When the nav loop restarts (a new route after a reroute, the route back after a stretch off
   it), the puck engages on the fix in hand when it is under `FixAge.MAX_MS` (1 s) old
   (`navReengage` recomposes with it taken as new), the camera's eased state (`camState`)
@@ -5342,8 +5358,7 @@ is not ended by a drive that ends there. So:
 `MapHidden` is true while nothing of the map can be seen: the glance screen of a turn wake, a
 Settings page once it has slid in (no entry of the page host on screen is the map's, so the map
 still moves under a page sliding in or out and behind a back gesture), or an opaque page that
-covers the whole map (`CoversWholeMap`): the search page, search along the route in portrait (in
-landscape it is a column beside the map), the photo viewer, the reviews page (not while a pull to
+covers the whole map (`CoversWholeMap`): the search page, the photo viewer, the reviews page (not while a pull to
 close shows the map), a transit line's stops (not while it slides away) and Street View at full
 screen. `FullPagesHideMapTest` lists them. While it is:
 
@@ -5364,8 +5379,8 @@ frame on its render thread after drawing it: a first frame drawn under the cap h
 up to a second, and a feature query from the main thread waits on that thread the same way.
 Emulator (vela_tablet_a14), a drive up F Street in Davis: with Settings over the map it drew 115
 frames in 25 s before and 26 after, against 13 to 14 a second with the map shown; the first frame
-after Settings closed came 216 ms later. Pixel 4a, a simulated drive in Davis: under search along
-the route the map drew 39 to 60 frames a second before and 1 after; the first frame after the page
+after Settings closed came 216 ms later. Pixel 4a, a simulated drive in Davis: under a page over the
+whole map it drew 39 to 60 frames a second before and 1 after; the first frame after the page
 closed came 87 ms later.
 
 #### Measuring
@@ -6005,7 +6020,60 @@ Cross-street labels are points Vela places, not line-center labels on the basema
   (`MapUiState.voiceMuted`), so a mode picked during the run-up holds. Only the newest replay
   gives the voice back (`NavController.runUpGen`).
 
-### 4.11 Tap-to-stop during a drive
+### 4.11 Adding a stop during a drive
+
+#### The stop search
+
+`StopFinder` in `MapUiState` (null while closed) and `StopFinderControl`, opened by the search
+button of the drive and by the stops editor's Add stop. `StopFinderSheet` draws it in the bar's
+slot (`BottomOverlay.STOP_FINDER`) over a map that stays in view: at most 42% of the screen's
+height in portrait (34% on the first step, since the arrow stands above it), the left column under
+the turn card in landscape, with the speed box beside it. The button column and the Re-center pill
+are hidden while it is open, and so is the speed box in portrait. It has three steps.
+
+- What to look for: a search field, `QuickCategories.forDrive()` as round tiles, four to a row
+  (three in landscape), fuel and charging first, and the six most recent searches. The camera
+  still follows the car, and the arrow is framed above the sheet (`StopFinderEdge.topPx` stands in
+  for the bar's top edge). The sheet stands on the keyboard (`SOFT_INPUT_ADJUST_RESIZE` while the
+  field shows, so the window does not pan), and while that is up the tiles make way for the first
+  three recent searches that match.
+- The places: `placesAlong` on the road ahead, the along-route search of 5.6, without the
+  permanently closed ones. The rows and pins show as soon as the search answers, in travel order.
+  The detours (`detourAlongRoute`) land after, waited for up to 12 s, and put the list least detour
+  first with the places closed now after the rest. A list already scrolled down keeps its place,
+  and one with a place picked keeps its order and only gains the times. No answer costs the times
+  and never the places. Each pin is a bubble with the place's glyph and the time it adds
+  (`PoiIcons.ensureStopBubble`), a plain result pin until that is known. A row has the time at the
+  right in the largest type after the name, over the fuel price.
+- One place, picked by its row or its pin: name, rating, distance ahead, hours, the time it adds,
+  the arrival with it (the live remaining time plus that), and Add stop. Two arrows or a swipe of
+  56 dp go to the next and the previous place, round the ends of the list. Its pin turns blue and
+  is placed before the others. A place within `NAV_STOP_MATCH_M` (60 m) of a stop ahead shows no
+  time and offers Remove stop. The list comes back where it was, or at the place last looked at when
+  that is out of view.
+
+The time shown is whole minutes, "On the way" under 30 s (`StopFinder.ON_THE_WAY_S`). Resting on a
+place for 350 ms asks for one route through it, traffic and all, bounded at 8 s, in the position
+the stop would take. `DetourEstimate.minutesFor` compares it with the drive's live remaining time:
+under 20 s more, or up to a minute less, is 0; past that the comparison is broken and the open
+router's figure stays. The answer replaces the figure in the list and on the pin, is kept until the
+search closes, and its line is drawn as an alternate under the drive's own, so what shows is where
+the two part.
+
+Only the button on a place changes the drive. While places are shown the camera is detached from
+the car (`navCameraDetached`): flat, north-up, framing the car, the ten nearest places
+(`FRAME_PLACES`) and the road to them, clear of the turn card and the sheet
+(`StopFinderEdge.padding`), at most zoom 15.5. It cuts there, as the overview does. A row, an arrow
+or a swipe glides to the place with 1.5 km of the route on either side of it
+(`StopFinder.closeUp`). A tapped pin already in the clear part of the map moves nothing. Going back
+to the list glides to the view of all of them, and turning the phone frames the same view again.
+Back and a tap on the bare map go from the place to the list; Back or the X closes the search and
+gives the camera back to the car (`navRecenterAsk`), and so does adding a stop. A pan or a pinch
+leaves the search open. Coming back to the app does not re-center while it is open. The drive's end
+and its start drop it (`acrossDriveEdge`). A tap on some other place on the map while it is open is
+a tap on the map.
+
+#### Tap a place
 
 `MapPoiPrefs.navTapPlaces`, off by default. Its setter also turns places on and remembers
 whether it had to, so turning it off restores what was there. While it is on, the drive-nav
@@ -6017,8 +6085,8 @@ bar.
   stray touch at speed re-routes nobody.
 - The card prices the stop. One route through the candidate is fetched, bounded at
   `NAV_DETOUR_TIMEOUT_MS` (8 s), and `DetourEstimate.minutesAdded` compares it with the drive's
-  live remaining time. The candidate goes last in the waypoint list, where `addStopDuringNav`
-  puts it. A difference under `MIN_SHOW_S` (20 s) or over `MAX_PLAUSIBLE_S` (3 h) shows no
+  live remaining time. The candidate goes where `addStopDuringNav` puts it (4.4, Step sheet). A
+  difference under `MIN_SHOW_S` (20 s) or over `MAX_PLAUSIBLE_S` (3 h) shows no
   figure. The fetch changes nothing in the session.
 - The card dismisses itself after 10 s, or 25 s under `dpadMode`, shown on its X pill
   (`TimedCloseButton`, 10.2). The X, Remove stop (when the place is already a stop) and Add stop
@@ -6766,10 +6834,10 @@ when the feature ids match. Two requests at most.
   road for the whole trip, which is not always the road the route takes. `Place.distanceMeters`
   becomes the road distance from the car. Rank: detour in whole minutes, then rating (higher
   first), then distance. A place the router cannot reach, and any place past the first 30, follow
-  the priced ones in their old order and keep their old distance. The search waits
-  `DETOUR_WAIT_MS` (3 s) for an unstructured fetch, so the wait ends on time: the request is a
+  the priced ones in their old order and keep their old distance. On a planned trip the search
+  waits `DETOUR_WAIT_MS` (3 s) for an unstructured fetch, so the wait ends on time: the request is a
   blocking read that a timeout cannot interrupt, with one retry. No answer keeps the travel-order
-  list. The row shows "On the way" under
+  list. During a drive the places do not wait for it (4.11). The row shows "On the way" under
   30 s and `+N min` above. Free-flow times, no traffic.
 - One quick-category list (`ui/QuickCategories`) serves the map chips, search along route,
   in-nav search and the car's lists. Every query must be one the offline store expands.
@@ -10849,6 +10917,8 @@ reuses it.
 - Landscape browse chrome is one line. The condition (`landscapeOneLine`) does not include
   `!searchOpen`: focusing the bar flips `searchOpen`, and moving the bar to another subtree would
   remount and blur it, which flips `searchOpen` back.
+- During a drive `searchOpen` is true only while a stop or an endpoint is being picked. The drive has
+  no search box, and one that was focused when a link opened the trip leaves without a blur.
 - The search page's full-size background (`SheetPalette.bg`) is drawn while `searchOpen`, except
   under `SearchGates.pickingResults`: a search submitted while picking a stop or an endpoint
   shows its results sheet over the map, and the background drawn there read as a black map
@@ -11129,10 +11199,7 @@ Google Maps 25.36 takes 7.6 s.
   speed limit drop (`Mark.LIMIT_DROP`, the top merge priority) is the new limit's sign at badge
   size: a black-edged rectangle in the US, a red-ring disc elsewhere (4.7, the speed box), the
   number sized in dp.
-- Search along the route is a page (`NavSearchChips`): the whole screen in portrait, the left
-  column over a dimmed map in landscape, where a tap on the dimmed part closes it. It has a
-  search field, `QuickCategories.forDrive()` as tiles three to a row with fuel and charging
-  first, and the six most recent searches. It is drawn last in `MapScreen`.
+- Search along the route is a sheet over the map (`StopFinderSheet`, 4.11).
 - The step list in a drive opens on the stops row and Drive options (4.4, Drive options), then
   the current step. The block is a child of `StepsSheet` and of the bar's drag preview
   (`NavStepsPreview`, drawn with `interactive` false), so the handover from the bar moves
@@ -12705,6 +12772,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveGate` | 1 | 0, 1 | remote+adb | `MapDrawGate.kt` | the map draws once per step of the followed drive camera (4.7, Nav camera) |
 | `driveGround` | 1 | switch | remote+adb | `DriveGround.kt` | a drive leaves the land-use fills off the map (4.7, Nav camera) |
 | `drivenOfferAlways` | 0 | switch | adb-only | `NavController.kt` | offers to save the route driven after every drive, whether or not it left the planned one |
+| `driveRest` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 draws a drive's map that has left the car and stands still on every display frame (4.7, Nav camera) |
 | `driveScreenHz` | 60 (`MapDrawGate.SCREEN_HZ`) | 0 to 240 | remote+adb | `MapDrawGate.kt` | the refresh rate asked of the screen (`Surface.setFrameRate`) while the followed drive camera is paced; 0 asks nothing (4.7, Nav camera) |
 | `driveShowMs` | 16.6 (`MapDrawGate.SHOW_MS`) | 0 to 100 | remote+adb | `MapDrawGate.kt` | ms over one step's time from a step of the followed drive camera to its picture on the screen; 0 shows it when it is ready (4.7, Nav camera) |
 | `driveSlowPx` | 45 (`DriveFramePacer.SLOW_PX`) | 0 to 200 | remote+adb | `DriveFramePacer.kt` | pixels a second under which the picture moves little |
