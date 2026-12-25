@@ -1,7 +1,6 @@
 package app.vela.core.data.google.parse
 
 import app.vela.core.model.Review
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -23,7 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object ReviewsWebParser {
     fun parse(json: String): List<Review> = runCatching {
-        Json.parseToJsonElement(json).jsonArray.mapNotNull { el ->
+        app.vela.core.util.PlainJson.parse(json).jsonArray.mapNotNull { el ->
             val o = el.jsonObject
             val author = o["a"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (author.isBlank()) return@mapNotNull null

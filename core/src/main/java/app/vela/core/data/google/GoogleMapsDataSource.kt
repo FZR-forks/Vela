@@ -866,7 +866,7 @@ class GoogleMapsDataSource @Inject constructor(
             // live reply, 2026-09-23). A template of another shape gets no paging rather than a
             // malformed request.
             inner = runCatching {
-                val root = kotlinx.serialization.json.Json.parseToJsonElement(inner).jsonArray
+                val root = app.vela.core.util.PlainJson.parse(inner).jsonArray
                 val paging = root[4].jsonArray[2].jsonArray
                 val newPaging = kotlinx.serialization.json.JsonArray(paging.toMutableList().also { it[2] = JsonPrimitive(pageToken) })
                 val new4 = kotlinx.serialization.json.JsonArray(root[4].jsonArray.toMutableList().also { it[2] = newPaging })

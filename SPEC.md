@@ -147,7 +147,7 @@ The main classes by package. Parentheses name a class inside the preceding file.
       GoogleSession, GoogleMapsDataSource
       GoogleRefusal, SearchRefusal   Google refusing a client; search's hold after one (5.6)
       PbBuilder, SearchPb, DirectionsPb, RevealPb   request protobuf grammar
-      GoogleResponse        XSSI strip and positional-array navigator
+      GoogleResponse        XSSI strip and positional-array navigator, over util/PlainJson
       PolylineCodec, StreetViewParser
       parse/                Search, Directions, Transit, Photos, Reviews, EntityList,
                             PopularTimes, Reveal (a point's address) parsers
@@ -537,7 +537,10 @@ short, it has no arrival, and its step meters do not add up to the line.
 Each markup string sits at `[1]` of a step array whose `[7][2]` is the step's own point (the
 arrays `exitSigns` reads, below). `placeAtPoints` puts each step at its point on the line, in
 order: the pass of the line nearest the point from the step before it on, where a pass farther on
-must be nearer by 2 cm per meter to win (`STEP_POINT_ANCHOR`). It adds a start at the line's first
+must be nearer by 2 cm per meter to win (`STEP_POINT_ANCHOR`). The search ends where the meters
+alone cost more than the best pass so far. The line is measured once per route
+(`RouteProjection.cumulative`), and the reply's tree is walked once for its steps (`stepsOf`), which
+the signs, names, departures and points below all read. `placeAtPoints` adds a start at the line's first
 point and an arrival at its last, and each step's distance is the line from it to the next. A step
 with no point, or one more than `STEP_POINT_OFF_M` (60 m) from the line, goes by its share of the
 step meters, kept between its placed neighbors. Placed by their share of the meters, a freeway
@@ -12920,6 +12923,11 @@ recomposition. Neither can be parallelized, so the rules send each less work.
   for every change. `MapUiState.hashCode` and `Route.hashCode` therefore read a few small fields.
   Over all fields, with a route on the screen, hashing was 59 of the 128 ms of recomposition in the
   4.5 s after a trip link (emulator, one trace).
+- Replies are read by `util/PlainJson`, which makes the JSON library's own tree from plain JSON and
+  hands anything else to the library. `long()` and `int()` read a run of digits themselves: the
+  library builds a reader for each number, and a route's line is thousands of them.
+- A time is written with a kept formatter (`ClockFormat.formatter`): finding a language's pattern
+  costs more than the writing.
 - A `queryRenderedFeatures` call in a dense view costs 37 to 55 ms even when it returns nothing.
   Debounce it, gate it on camera stillness, and never run it unthrottled from an idle event.
 - A dense GeoJSON source needs a high `maxzoom` (section 5.3). Ambient places, traffic controls

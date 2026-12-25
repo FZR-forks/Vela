@@ -46,7 +46,7 @@ object PhotosParser {
 
     /** ListEntityPhotos field 16 holds gallery options. Preserve all other calibrated fields. */
     internal fun menuRequest(inner: String, dishes: Boolean): String {
-        val root = json.parseToJsonElement(inner).jsonArray.toMutableList()
+        val root = app.vela.core.util.PlainJson.parse(inner, json).jsonArray.toMutableList()
         val options = root[15].jsonArray.toMutableList()
         options[0] = JsonArray(listOf(JsonPrimitive(category(dishes))))
         root[15] = JsonArray(options)
@@ -66,12 +66,12 @@ object PhotosParser {
         val start = rawBody.indexOf("[[\"wrb.fr\"")
         if (start < 0) return null
         val arrStr = extractArray(rawBody, start) ?: return null
-        val outer = runCatching { json.parseToJsonElement(arrStr).jsonArray }.getOrNull() ?: return null
+        val outer = runCatching { app.vela.core.util.PlainJson.parse(arrStr, json).jsonArray }.getOrNull() ?: return null
         val row = outer.firstOrNull { el ->
             (el as? JsonArray)?.getOrNull(0).let { it is JsonPrimitive && it.content == "wrb.fr" }
         } as? JsonArray ?: return null
         val payloadStr = (row.getOrNull(2) as? JsonPrimitive)?.content ?: return null
-        return runCatching { json.parseToJsonElement(payloadStr).jsonArray }.getOrNull()
+        return runCatching { app.vela.core.util.PlainJson.parse(payloadStr, json).jsonArray }.getOrNull()
     }
 
     private fun photos(payload: JsonArray, visitorsOnly: Boolean): List<Photo> {
