@@ -2422,7 +2422,8 @@ class GoogleMapsDataSource @Inject constructor(
         if (a.polyline.size < 2 || b.polyline.size < 2) return false
         return (1..4).all { k ->
             val p = b.polyline[(b.polyline.size * k / 5).coerceIn(0, b.polyline.size - 1)]
-            a.polyline.minOf { p.distanceTo(it) } < 150.0
+            // Farther off by latitude alone needs no distance.
+            a.polyline.any { kotlin.math.abs(it.lat - p.lat) < SAME_WAY_LAT_DEG && p.distanceTo(it) < 150.0 }
         }
     }
 
@@ -2597,7 +2598,7 @@ class GoogleMapsDataSource @Inject constructor(
      *  else Google's abbreviated steps so nav still works. */
     override suspend fun nameRoute(route: Route, origin: LatLng, destination: LatLng, mode: TravelMode, avoidTolls: Boolean, avoidHighways: Boolean, avoidFerries: Boolean, departBearingDeg: Double?, urgent: Boolean): Route {
         val named = nameRoutePlain(route, origin, destination, mode, avoidTolls, avoidHighways, avoidFerries, departBearingDeg, urgent)
-        return if (mode == TravelMode.DRIVE) io { withLotTurn(onLine(named), urgent) } else named
+        return io { (if (mode == TravelMode.DRIVE) withLotTurn(onLine(named), urgent) else named).also { app.vela.core.nav.DrawnLines.of(it) } }
     }
 
     private suspend fun nameRoutePlain(route: Route, origin: LatLng, destination: LatLng, mode: TravelMode, avoidTolls: Boolean, avoidHighways: Boolean, avoidFerries: Boolean, departBearingDeg: Double?, urgent: Boolean): Route = io {
@@ -3116,6 +3117,8 @@ class GoogleMapsDataSource @Inject constructor(
         /** Answers whose open routes are kept for building a picked Google alternate (pickedOnLine). */
         const val ALT_BASES_KEPT = 24
         const val MAX_ROUTES = 4       // primary + up to 3 alternates in the picker
+        /** 150 m in degrees of latitude, a little over ([routesSimilar]). */
+        const val SAME_WAY_LAT_DEG = 0.00135
         // Radii (m) to probe out toward the street when the geocode is set-back from it. Two rings
         // cover the usual sidewalk+setback distance; each ring probes both perpendiculars → 4 probes.
         val STREET_PROBE_RADII_M = doubleArrayOf(24.0, 40.0)

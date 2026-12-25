@@ -2222,7 +2222,8 @@ through what the plan avoided. They apply to DRIVE.
   tolled route itself (`advisories`, 3.4) but names no way round, and its avoid flag changes the
   route only when the fastest one uses a toll road, so `TollCompare.plan` reads the answer. An
   avoiding route Google still marks as tolled could not avoid them and says nothing. The avoiding route running the same way as the fastest
-  (`SavedRoutes.sameWay`, both ways) says nothing. Otherwise the fastest row says "May have tolls"
+  (`SavedRoutes.sameWay`, both ways, each sample held first to the segments next to the last one's)
+  says nothing. Otherwise the fastest row says "May have tolls"
   (`Route.tolls`) and the avoiding row says "No tolls": an existing row when one runs the same way,
   else the avoiding route added at the END of the list, since other lists index into it, and the
   flock counts run again. A route set that changed while the request ran is left alone. An
@@ -5391,9 +5392,17 @@ Measured and not worth doing:
   bend in any 48 m. It runs once when the route is built, off the main thread (13 ms for that
   route on a desktop JVM), never per frame. `made` gains `nudged=<meters>`.
 - MapScreen draws `roundBends(removeZigzags(straightenCircles(line)))` (`core/nav/RouteSmoothing`).
-  Guidance keeps the router's line.
+  Guidance keeps the router's line. `DrawnLines` makes the drawn line once per route, off the main
+  thread as the route is put together, and keeps the last 12 by the identity of the router's line,
+  so the map, the alternates and the car ask for it without the work. A point Google gives twice
+  is dropped first: a side of no length has no direction, and read as a turn it moved the line.
 - The arrow sits on the drawn line. Its heading, and so the camera's, comes from `puckLine`,
-  `straightenJogs` of the drawn line, so neither turns into a median jog and back out.
+  `straightenJogs` of the drawn line, so neither turns into a median jog and back out. It is made
+  for a drive only: a planned route has no arrow. The search for a jog's far end (`jogEnd`) drops a
+  candidate on its distance and length before it asks `isJog`. The 67 captured Google lines take
+  784 ms in all on a desktop JVM against 6,595 ms without that, with the same result.
+  The zigzag and rounding passes measure on a flat plane (`Flat`): the 67 lines are drawn in 65 ms
+  in all, against 594 ms on the sphere, vertex for vertex the same.
   `RouteSmoothing.alongOriginal` and `mapAlong` map a distance on the drawn line to the same
   place on `puckLine`. On 39 captured routes the arrow is never more than 1.4 m from the line.
   Riding `puckLine` it was over 3 m off on 29 of them, up to 11.7 m.
@@ -12907,6 +12916,10 @@ recomposition. Neither can be parallelized, so the rules send each less work.
   (`MapView.addOnCameraDidChangeListener`): a zoom by the buttons or a key (`MapLibreMap.setZoom`)
   goes straight to the native map and reaches neither the move nor the idle listener. The compass heading reports past 2 degrees and
   at most every 200 ms.
+- `AnimatedContent` keeps the state it shows as the key of its maps and hashes it some eight times
+  for every change. `MapUiState.hashCode` and `Route.hashCode` therefore read a few small fields.
+  Over all fields, with a route on the screen, hashing was 59 of the 128 ms of recomposition in the
+  4.5 s after a trip link (emulator, one trace).
 - A `queryRenderedFeatures` call in a dense view costs 37 to 55 ms even when it returns nothing.
   Debounce it, gate it on camera stillness, and never run it unthrottled from an idle event.
 - A dense GeoJSON source needs a high `maxzoom` (section 5.3). Ambient places, traffic controls
