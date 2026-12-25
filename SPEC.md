@@ -13019,6 +13019,16 @@ recomposition. Neither can be parallelized, so the rules send each less work.
   `app/src/release/generated/baselineProfiles/baseline-prof.txt` on a Gradle-managed emulator,
   and a release build bakes in the profile it finds there. Never run it on a connected phone:
   the harness uninstalls the app, which deletes saved places, trips and grants.
+- `app/src/main/baseline-prof.txt` adds every method of Vela, the JSON reader, OkHttp, Okio,
+  coroutines and MapLibre's Java side, so a first route, search and drive are compiled too.
+- `embedReleaseInstallProfile` (`app/build.gradle.kts`) puts the compiled profile at
+  `assets/art-profile/baseline.prof`, where the ART module of Android 16 reads it when it installs
+  an app from any source and compiles what it lists (`speed-profile`, reason `install`). Without it
+  a sideloaded APK is only verified, and its code is interpreted until the phone's idle compile
+  while charging. It is the `primary.prof` of the plugin's side file for API 31 and up. The copy
+  under `assets/dexopt` is an older format for the profile library. The compiled code takes 42 MB.
+  `adb shell dumpsys package dexopt` shows the state; an install that adb does in its incremental
+  mode (an `.idsig` beside the APK) skips it, so test with `adb install --no-incremental`.
 - A changed profile, from a run on main (the monthly schedule), is committed onto canary ("The
   startup profile is refreshed for the current code") and reaches main with the next canary push
   to main. The repository does not let Actions open pull requests, and a branch left for one by

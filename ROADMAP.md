@@ -653,6 +653,9 @@ All of this has been seen on an emulator with software graphics and in unit test
   map does not show, light and dark, with wallpaper colors and with a downloaded region, that
   the location dot does not double under it, and that no picture shows after a change of theme.
 - The splash screen's removal without its exit animation (SPEC 10.2).
+- The startup profile inside the APK (SPEC 13): Android 16 compiles from it at install on the
+  emulator (`dumpsys package dexopt` says `speed-profile`, `install`). Check a phone, and the first
+  start after an update from the in-app updater.
 
 #### Trips with stops
 
