@@ -656,6 +656,8 @@ All of this has been seen on an emulator with software graphics and in unit test
 - The startup profile inside the APK (SPEC 13): Android 16 compiles from it at install on the
   emulator (`dumpsys package dexopt` says `speed-profile`, `install`). Check a phone, and the first
   start after an update from the in-app updater.
+- The kept manifests (`Manifests`, SPEC 7): a region built after the copy was kept is offered
+  within the hour.
 
 #### Trips with stops
 

@@ -83,8 +83,7 @@ object RoadFeatures {
         if (now - manifestFailedAt < 60_000L) return manifest
         val fetched = withContext(Dispatchers.IO) {
             runCatching {
-                val body = http.newCall(Request.Builder().url(manifestUrl).build()).execute()
-                    .use { if (!it.isSuccessful) error("HTTP ${it.code}"); it.body?.string().orEmpty() }
+                val body = app.vela.core.net.Manifests.read(http, manifestUrl, mayBeOld = true).text
                 val arr = org.json.JSONObject(body).getJSONArray("regions")
                 (0 until arr.length()).map { i ->
                     val o = arr.getJSONObject(i); val b = o.getJSONArray("bbox")

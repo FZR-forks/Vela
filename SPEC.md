@@ -8998,6 +8998,14 @@ applied.
 
 #### Manifest caches
 
+Every list of published files but the grid cells' is read through `core/net/Manifests`: one
+request at a time per address, and a copy in the cache folder (`manifests/`, up to 2 MB each) with
+the server's ETag. A read sends the ETag and takes the copy on HTTP 304. Two reads within a minute
+make one request. What the map draws from (places, buildings, house numbers, speed limits, road
+features, stations) takes a copy up to 30 days old at once and, when it was last checked over an
+hour ago, checks it behind the reader for the next one. A download and an update check wait for the
+server. The five files a start asks for are 550 KB.
+
 `PmtilesRegionStore.manifest` runs on every camera idle. It caches a fetch for
 `MANIFEST_TTL_MS` (1 h), so a long-lived process still sees a new rev, and a failed fetch for
 `MISS_MEMO_MS` (10 min), answering an empty list meanwhile. A download, the automatic update pass,
