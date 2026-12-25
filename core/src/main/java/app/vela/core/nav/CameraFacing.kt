@@ -41,13 +41,18 @@ object CameraFacing {
     data class Nearest(val distanceM: Double, val bearingDeg: Double)
 
     /** The nearest non-degenerate segment of [poly] to [p], or null when there is none. */
-    fun nearestSegment(poly: List<LatLng>, p: LatLng): Nearest? {
+    fun nearestSegment(poly: List<LatLng>, p: LatLng): Nearest? = nearestSegment(poly, p, null)
+
+    /** [only], when given, says which pieces of [PIECE] segments to look at. */
+    private fun nearestSegment(poly: List<LatLng>, p: LatLng, only: BooleanArray?): Nearest? {
         if (poly.size < 2) return null
         val latScale = Math.cos(Math.toRadians(p.lat))
         var bestD = Double.MAX_VALUE
         var bestBx = 0.0
         var bestBy = 0.0
-        for (i in 0 until poly.size - 1) {
+        var i = -1
+        while (++i < poly.size - 1) {
+            if (only != null && !only[i / PIECE]) { i += PIECE - 1 - i % PIECE; continue }
             val a = poly[i]
             val b = poly[i + 1]
             // Local flat frame in degrees of latitude: exact enough over one segment.
@@ -78,4 +83,45 @@ object CameraFacing {
         val n = nearestSegment(poly, p) ?: return false
         return n.distanceM <= maxOffRouteM && seesRoad(facingDeg, n.bearingDeg)
     }
+
+    /**
+     * [onRoute] for many cameras beside one line. A long route passes thousands within its box, and
+     * each asked every segment of the line. The line is cut in pieces of [PIECE] segments with a
+     * box round each, and a camera is held to the pieces whose box, [maxOffRouteM] larger, holds
+     * it: a segment within reach is in one of those, so the answer is the same.
+     */
+    class Finder(private val poly: List<LatLng>, private val maxOffRouteM: Double) {
+        private val pieces = if (poly.size < 2) 0 else (poly.size - 2) / PIECE + 1
+        private val south = DoubleArray(pieces) { Double.MAX_VALUE }
+        private val north = DoubleArray(pieces) { -Double.MAX_VALUE }
+        private val west = DoubleArray(pieces) { Double.MAX_VALUE }
+        private val east = DoubleArray(pieces) { -Double.MAX_VALUE }
+        private val near = BooleanArray(pieces)
+
+        init {
+            for (k in 0 until pieces) for (i in k * PIECE..minOf(poly.size - 1, (k + 1) * PIECE)) {
+                val p = poly[i]
+                if (p.lat < south[k]) south[k] = p.lat
+                if (p.lat > north[k]) north[k] = p.lat
+                if (p.lng < west[k]) west[k] = p.lng
+                if (p.lng > east[k]) east[k] = p.lng
+            }
+        }
+
+        /** Not for two threads at once. */
+        fun sees(p: LatLng, facingDeg: Double?): Boolean {
+            val dLat = maxOffRouteM / 111_320.0 * 1.001
+            val dLng = dLat / Math.cos(Math.toRadians(p.lat)).coerceAtLeast(1e-6)
+            var any = false
+            for (k in 0 until pieces) {
+                near[k] = p.lat >= south[k] - dLat && p.lat <= north[k] + dLat && p.lng >= west[k] - dLng && p.lng <= east[k] + dLng
+                if (near[k]) any = true
+            }
+            if (!any) return false
+            val n = nearestSegment(poly, p, near) ?: return false
+            return n.distanceM <= maxOffRouteM && seesRoad(facingDeg, n.bearingDeg)
+        }
+    }
+
+    private const val PIECE = 32
 }

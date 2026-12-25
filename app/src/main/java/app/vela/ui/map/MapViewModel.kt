@@ -1573,6 +1573,19 @@ class MapViewModel @Inject constructor(
         if (startDecided) return
         startDecided = true
         startHadPermission = locationProvider.hasPermission()
+        val next: (app.vela.ui.StartCamera) -> app.vela.ui.Start? = { left ->
+            app.vela.ui.startFor(
+                mode = app.vela.ui.StartView.mode.value,
+                taken = false,
+                locationOn = locationProvider.canLocate(),
+                fix = _state.value.myLocation,
+                last = left,
+                home = _state.value.home?.let { LatLng(it.lat, it.lng) },
+                place = app.vela.ui.StartView.place.value,
+            )
+        }
+        StartPicture.nextStart = next
+        addCloseable { if (StartPicture.nextStart === next) StartPicture.nextStart = null }
         val s = _state.value
         val start = app.vela.ui.startFor(
             mode = app.vela.ui.StartView.mode.value,
@@ -6879,18 +6892,20 @@ class MapViewModel @Inject constructor(
     // ---- Viewed places, kept for offline (PlaceCache; the storage and the setting are from PR #658) ----
     private fun placeCacheDir(): java.io.File = java.io.File(appContext.filesDir, "placecache")
 
-    /** Viewed places, viewed Street View and the kept pin addresses all go: each says where the
-     *  owner has been looking. */
+    /** Viewed places, viewed Street View, the kept pin addresses and the start picture all go:
+     *  each says where the owner has been looking. */
     fun clearViewedPlaces() {
         viewModelScope.launch(Dispatchers.IO) {
             app.vela.core.data.PlaceCache.clear(placeCacheDir())
             app.vela.core.data.StreetViewCache.clear(svCacheDir())
-            clearPinAddresses()
+            clearCachedTraces()
         }
     }
 
-    /** The reverse geocode's earlier answers ([app.vela.core.data.PinAddressCache]). */
-    private fun clearPinAddresses() {
+    /** The reverse geocode's earlier answers ([app.vela.core.data.PinAddressCache]) and the start
+     *  picture ([StartPicture]). */
+    private fun clearCachedTraces() {
+        StartPicture.forget(appContext)
         runCatching { (dataSource as? app.vela.core.data.google.GoogleMapsDataSource)?.pinCache?.clear() }
     }
 
@@ -10716,9 +10731,9 @@ class MapViewModel @Inject constructor(
 
     /** Clear MapLibre's ambient (browsing) tile cache. Saved offline areas are untouched -
      *  clearAmbientCache only drops the cache the map filled while browsing. Packs the database
-     *  after, so the cleared bytes leave the file (issue #601). The kept pin addresses go too. */
+     *  after, so the cleared bytes leave the file (issue #601). The kept pin addresses and the start picture go too. */
     suspend fun clearMapCache(flash: Boolean = true): Unit = kotlinx.coroutines.withContext(Dispatchers.Main) {
-        kotlinx.coroutines.withContext(Dispatchers.IO) { clearPinAddresses() }
+        kotlinx.coroutines.withContext(Dispatchers.IO) { clearCachedTraces() }
         kotlinx.coroutines.suspendCancellableCoroutine { cont ->
             runCatching {
                 org.maplibre.android.offline.OfflineManager.getInstance(appContext).clearAmbientCache(
@@ -11056,7 +11071,7 @@ class MapViewModel @Inject constructor(
     private fun downloadBasemapForArea(lat: Double, lng: Double) {
         downloadLaunch(appContext.getString(R.string.download_label_map_data)) {
             val pick = app.vela.offline.RegionPick.archive(
-                basemapStore.manifest(app.vela.core.config.VelaLinks.basemapManifest()), lat, lng,
+                basemapStore.manifestOrNull(app.vela.core.config.VelaLinks.basemapManifest()).orEmpty(), lat, lng,
                 basemapStore.installedIds(), skip = setOf(app.vela.offline.BasemapTileStore.WORLD_ID),
             ) ?: return@downloadLaunch
             if (pick.installed) return@downloadLaunch
@@ -11073,7 +11088,7 @@ class MapViewModel @Inject constructor(
      *  businesses draw offline. Best-effort and silent, like the building overlay. */
     private fun downloadPlacesForArea(lat: Double, lng: Double) {
         downloadLaunch(appContext.getString(R.string.download_label_map_data)) {
-            val regions = placesStore.manifest(app.vela.core.config.VelaLinks.placesManifest())
+            val regions = placesStore.manifestOrNull(app.vela.core.config.VelaLinks.placesManifest()).orEmpty()
             val pick = app.vela.offline.RegionPick.archive(regions, lat, lng, placesStore.installedIds()) ?: return@downloadLaunch
             if (pick.installed) return@downloadLaunch
             placesStore.download(pick.region) { }
@@ -11115,7 +11130,7 @@ class MapViewModel @Inject constructor(
                 center?.let { c ->
                     runCatching {
                         val man = overlayManifestCache
-                            ?: overlayStore.manifest(app.vela.core.config.VelaLinks.overlayManifest()).also { overlayManifestCache = it }
+                            ?: overlayStore.manifest(app.vela.core.config.VelaLinks.overlayManifest(), mayBeOld = true).also { overlayManifestCache = it }
                         val covering = man.filter { it.covers(c.lat, c.lng) }.sortedBy { it.boxArea() }.take(3)
                         if (covering.none { it.id in installed.keys }) {
                             covering.forEach { uris.add("pmtiles://${it.url}") } // stream over HTTP range requests
@@ -11383,7 +11398,7 @@ class MapViewModel @Inject constructor(
             val list = withContext(Dispatchers.IO) {
                 runCatching {
                     val man = addressManifestCache
-                        ?: overlayStore.manifest(app.vela.core.config.VelaLinks.addressManifest()).also { addressManifestCache = it }
+                        ?: overlayStore.manifest(app.vela.core.config.VelaLinks.addressManifest(), mayBeOld = true).also { addressManifestCache = it }
                     man.filter { it.covers(c.lat, c.lng) }
                         .sortedBy { it.boxArea() }
                         .take(3)
@@ -12549,7 +12564,7 @@ class MapViewModel @Inject constructor(
             }
             fun inside(s: Double, w: Double, n: Double, e: Double) = region.covers((s + n) / 2, (w + e) / 2)
             if ("places" in kinds) {
-                placesStore.updatable(placesStore.manifest(app.vela.core.config.VelaLinks.placesManifest()))
+                placesStore.updatable(placesStore.manifestOrNull(app.vela.core.config.VelaLinks.placesManifest()).orEmpty())
                     .filter { inside(it.s, it.w, it.n, it.e) }
                     .forEach { if (!regionCancel.get()) refreshArchive(placesStore, it, step = 1) }
                 if (app.vela.ui.MapPoiPrefs.placesWithDownloads.value && !regionCancel.get()) {
@@ -12558,7 +12573,7 @@ class MapViewModel @Inject constructor(
                 refreshPlacesOverlays()
             }
             if ("map" in kinds) {
-                basemapStore.updatable(basemapStore.manifest(app.vela.core.config.VelaLinks.basemapManifest()))
+                basemapStore.updatable(basemapStore.manifestOrNull(app.vela.core.config.VelaLinks.basemapManifest()).orEmpty())
                     .filter { inside(it.s, it.w, it.n, it.e) }
                     .forEach { if (!regionCancel.get()) refreshArchive(basemapStore, it, step = 2) }
                 if (!regionCancel.get() && fetchRegionArchives(region, basemapStore, app.vela.core.config.VelaLinks.basemapManifest(), 2)) {
