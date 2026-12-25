@@ -769,13 +769,11 @@ All of this has been seen on an emulator with software graphics and in unit test
 
 #### The map engine
 
-- The map draws with Vela's own build of MapLibre (SPEC 6, The map engine): MapLibre's core tests on
-  an emulator (what passes with Maven's library passes with this one), the same map at seven zooms in
-  stills, and the engine's own time a picture, about half. An emulator draws no map text here, so
-  labels, road shields and the names along streets have not been seen with it. Look at those on a
-  phone, at the traffic colors and the location dot, then compare pictures a second, the map
-  thread's time and the app's memory over the same pinches with Traffic on. The car map
-  (drawn with `MapSnapshotter`) and phones with 32-bit processors have not been tried.
+- The map draws with Vela's own build of MapLibre (SPEC 6, The map engine). On a Pixel 8 Pro the labels,
+  road shields, place icons and traffic colors match Maven's library at three zooms, and pinching
+  draws 70 to 76 pictures a second against 52 to 55. Check on a drive that it stays that smooth and
+  that nothing blinks while labels are placed over several pictures. The app's memory on a phone,
+  the car map (drawn with `MapSnapshotter`) and phones with 32-bit processors have not been tried.
 
 #### Position and the dot
 

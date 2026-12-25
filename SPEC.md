@@ -7636,7 +7636,10 @@ build of the same version with the changes in `engine/patches`, one file for eac
 | 0006 | The tile database writes ahead (`journal_mode = WAL`, `synchronous = NORMAL`), so a downloaded tile does not wait for the disk. A power cut can lose the last tiles, which are then downloaded again. The log is folded into the file when the database closes and when the cache is cleared or packed, and otherwise keeps at most 4 MB. It works on a FAT SD card, where the offline storage can be moved |
 | 0007 | While the view moves, at most two new tiles of a source come into a picture if tiles of another level cover their place. A tile held back asks for no other tile |
 
-Pinched over San Francisco with Traffic on, on an emulator and with the graphics driver left out, the
+Pinched over San Francisco with Traffic on, on a Pixel 8 Pro at 120 Hz and in turns with Maven's
+library (`scripts/jitter/phone_session.sh`), it draws 70 to 76 pictures a second against 52 to 55. Of
+them 0.5 to 1.0% come three or more screen steps late, against 9.5%, and the map thread
+takes 6.2 to 7.2 ms a picture against 11.5 to 12.2. On an emulator, with the graphics driver left out, the
 engine took 7.1 ms a picture where Maven's took 14.8, and 13.5 against 27 in the slowest twentieth. A
 jump to another zoom is sharp as soon as before (1.5 to 1.7 s against 1.6 to 1.8 s). The app holds some
 40 to 60 MB more after a zoom. An allocator of its own also means that GrapheneOS's memory hardening does
