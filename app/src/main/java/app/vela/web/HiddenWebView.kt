@@ -50,6 +50,9 @@ abstract class HiddenWebView(
     @Volatile private var currentId: String = ""
     @Volatile protected var webView: WebView? = null
     private var reap: Runnable? = null
+    // What the page of the running request asked for, and how much of it was answered here.
+    private val asks = java.util.concurrent.atomic.AtomicInteger()
+    private val keptOut = java.util.concurrent.atomic.AtomicInteger()
 
     init {
         // Under real memory pressure the idle timer is far too slow: the OS wants memory now and a
@@ -83,9 +86,19 @@ abstract class HiddenWebView(
     /** Run [js] in the current page on the main thread (no-op when there is no view). */
     protected suspend fun evaluate(js: String) = withContext(Dispatchers.Main) { webView?.evaluateJavascript(JsNames.of(js), null) }
 
-    /** Extra resource block beyond [BlockedHosts] (e.g. map tiles, fonts and images on pages that
-     *  only read JS state and never render to the screen). */
-    protected open fun shouldBlockResource(request: WebResourceRequest): Boolean = false
+    /** What the page goes without beyond [BlockedHosts]: map tiles, pictures and fonts, which nobody
+     *  sees and which were most of a page's requests to Google. The addresses of reviewers' pictures
+     *  are still in the page to read. Stylesheets stay, for the lists that load by being scrolled. */
+    protected open fun shouldBlockResource(request: WebResourceRequest): Boolean {
+        val u = request.url ?: return false
+        return leanPages() && WebDirectionsResourceFilter.shouldBlock(u.host, u.path, request.isForMainFrame, keepStyles = true)
+    }
+
+    /** Dial `leanPages`: 0 loads the hidden pages whole. */
+    protected fun leanPages(): Boolean = app.vela.ui.AppTune.on("leanPages", true)
+
+    /** The page for [requestId] has started: a script run now is in it before it draws. */
+    protected open fun onPageStarted(view: WebView, url: String?, requestId: String) {}
 
     /** Called as soon as the new page commits visually, before subresources finish loading. */
     protected open fun onPageCommitVisible(view: WebView, url: String?, requestId: String) {}
@@ -116,6 +129,8 @@ abstract class HiddenWebView(
         val deferred = CompletableDeferred<String>()
         pending[id] = deferred
         val asked = android.os.SystemClock.elapsedRealtime()
+        asks.set(0)
+        keptOut.set(0)
         Log.d("VelaWeb", "$tag: page asked")
         return try {
             withTimeoutOrNull(timeoutMs) {
@@ -124,7 +139,7 @@ abstract class HiddenWebView(
             }
         } finally {
             pending.remove(id)
-            Log.d("VelaWeb", "$tag: ${if (deferred.isCompleted) "answered" else "given up"} after ${android.os.SystemClock.elapsedRealtime() - asked} ms")
+            Log.d("VelaWeb", "$tag: ${if (deferred.isCompleted) "answered" else "given up"} after ${android.os.SystemClock.elapsedRealtime() - asked} ms, ${asks.get()} requests, ${keptOut.get()} kept out")
             // Given up on (cancelled, or timed out): stop the page. Left alone it kept loading and
             // running its scripts to the end, which for a page asked for from the route chooser was
             // the first seconds of the drive.
@@ -168,7 +183,11 @@ abstract class HiddenWebView(
                 // Ads and third-party telemetry the page embeds get an empty answer here as in the
                 // reviews panel (issue #751: a tracker blocker counted googlesyndication every
                 // minute); the scrape never reads them.
-                if (request != null && (BlockedHosts.blocked(request) || shouldBlockResource(request))) return BlockedHosts.empty()
+                asks.incrementAndGet()
+                if (request != null && (BlockedHosts.blocked(request) || shouldBlockResource(request))) {
+                    keptOut.incrementAndGet()
+                    return BlockedHosts.empty()
+                }
                 return WebProxy.intercept(request)
             }
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -176,6 +195,9 @@ abstract class HiddenWebView(
                 val scheme = u.scheme
                 if (scheme != "https" && scheme != "http") return true
                 return !allowNavigation(u)
+            }
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                if (view != null && url != "about:blank") this@HiddenWebView.onPageStarted(view, url, currentId)
             }
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 if (view != null && url != "about:blank") this@HiddenWebView.onPageCommitVisible(view, url, currentId)

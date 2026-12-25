@@ -34,9 +34,13 @@ class WebCidResolver @Inject constructor(
         cm.setCookie("https://www.google.com", "CONSENT=YES+; path=/; domain=.google.com")
     }
 
-    override fun onPageFinished(view: WebView, url: String?, requestId: String) {
-        if (!isPending(requestId)) return
-        view.evaluateJavascript(JsNames.of(poll(requestId)), null)
+    /** Watched from the start: the address is rewritten long before the page is all in. */
+    override fun onPageStarted(view: WebView, url: String?, requestId: String) = watch(view, requestId)
+
+    override fun onPageFinished(view: WebView, url: String?, requestId: String) = watch(view, requestId)
+
+    private fun watch(view: WebView, requestId: String) {
+        if (isPending(requestId)) view.evaluateJavascript(JsNames.of(poll(requestId)), null)
     }
 
     /** Watches the page's address until it is a place's, then reports it (empty when it never is). */
