@@ -7621,6 +7621,44 @@ between z13 and z17.7 with Traffic on, a build with it drew 28 and 29 pictures a
 and 24, two runs each. It also no longer rebuilds the fills'
 vertex data for each picture, and frees a tile's copy of what the graphics memory holds.
 
+### The map engine
+
+The Java side is Maven's artifact. Its native library, `libmaplibre.so`, is replaced by Vela's own
+build of the same version with the changes in `engine/patches`, one file for each subject:
+
+| Patch | What it does |
+| --- | --- |
+| 0001 | Built for speed (`-O3`, ThinLTO) where Maven's is built for size (`-Oz`). The engine's C++ objects come from mimalloc 3.7.2; memory C code asks for (`malloc`) stays with the system. With GrapheneOS's hardened allocator a Pixel 8 Pro spent 26% of the map thread's time and 43 to 47% of each tile worker's on making and freeing objects. Huge pages are off and freed memory goes back within 250 ms |
+| 0002 | Uniform buffers are mapped once and written in place where the driver has `GL_EXT_buffer_storage`. Nothing is unbound that is bound again next |
+| 0003 | While the view moves, a placement of all labels goes on for 1.5 ms a picture, a few layers in each. A view that stands still, a map without label fades and a style whose layers changed place all at once |
+| 0004 | The collision grid and the label tables are flat, so a placement does not allocate for each cell and label |
+| 0005 | A style's filter runs once for each kind of feature in a tile (the same geometry type and the same values for the properties it reads), and a feature that does not pass is not decoded. Testing filters was 56% of the tile workers' time. A filter that reads more than named properties runs for every feature |
+| 0006 | The tile database writes ahead (`journal_mode = WAL`, `synchronous = NORMAL`), so a downloaded tile does not wait for the disk. A power cut can lose the last tiles, which are then downloaded again. The log is folded into the file when the database closes and when the cache is cleared or packed, and otherwise keeps at most 4 MB. It works on a FAT SD card, where the offline storage can be moved |
+| 0007 | While the view moves, at most two new tiles of a source come into a picture if tiles of another level cover their place. A tile held back asks for no other tile |
+
+Pinched over San Francisco with Traffic on, on a Pixel 8 Pro at 120 Hz and in turns with Maven's
+library (`scripts/jitter/phone_session.sh`), it draws 70 to 76 pictures a second against 52 to 55. Of
+them 0.5 to 1.0% come three or more screen steps late, against 9.5%, and the map thread
+takes 6.2 to 7.2 ms a picture against 11.5 to 12.2. On an emulator, with the graphics driver left out, the
+engine took 7.1 ms a picture where Maven's took 14.8, and 13.5 against 27 in the slowest twentieth. A
+jump to another zoom is sharp as soon as before (1.5 to 1.7 s against 1.6 to 1.8 s). The app holds some
+40 to 60 MB more after a zoom. An allocator of its own also means that GrapheneOS's memory hardening does
+not cover the engine's C++ objects.
+
+- `vela.mapEngine` in `gradle.properties` names the build: MapLibre's version, a dash and a number that
+  goes up with every change in `engine/patches` or the build script.
+- `scripts/build-map-engine.sh` checks MapLibre and mimalloc out at pinned commits, applies the patches
+  and builds the four ABIs into `app/libs/map-engine-<version>.zip` (gitignored): the libraries and the
+  licenses, which go into the APK's `assets/licenses`. A second file has the symbols. The patches bring
+  tests of their own for MapLibre's test suite.
+- `map-engine.yml` builds it when a push changes the engine, on any branch, and puts it on the
+  `map-engine` release. A published version is never replaced: a run that finds the number taken by other
+  sources fails. `scripts/fetch-map-engine.sh` gets it for CI, and `check` fails a build whose APK
+  carries another library.
+- A build without the file ships Maven's library and says so in a warning.
+- A move to another MapLibre version sets `maplibre` in `gradle/libs.versions.toml`, `vela.mapEngine`, and
+  the commit in the build script. The script stops when they disagree or a patch does not apply.
+
 ### 6.1 Basemap and fonts
 
 The basemap is an OpenFreeMap style loaded from its live URL so tile paths follow OpenFreeMap's
@@ -8490,7 +8528,7 @@ exists and shows one status line asking the user to download those regions again
 | Glyphs | `scripts/build-map-fonts.sh` | `map-fonts`, asset `map-fonts.zip` | none | by hand | `glyphs/<stack>/<range>.pbf` |
 
 The glyph set is also unpacked to GitHub Pages (`/fonts`) for the online map. The releases
-`obf-tools` (the pinned `mapcreator.zip` the obf bakes use), `obf-runtime`, `cronet-runtime`,
+`obf-tools` (the pinned `mapcreator.zip` the obf bakes use), `obf-runtime`, `cronet-runtime`, `map-engine`,
 `tts-runtime` and `asr-models` hold build and voice files, with URLs in the scripts and code.
 
 A manifest is `{regions: [...]}` with rows `{id, name, url, sizeMb, bbox: [S,W,N,E]}`. Obf,
@@ -13565,6 +13603,8 @@ is separate and also never committed. The `MAPTILER_KEY` secret reaches `BuildCo
   issue when their source stops updating.
 - `tolls.yml` rebuilds the toll price file on Mondays on its own cron (section 4.3) and publishes
   it only when it changed.
+- `map-engine.yml` builds the map engine when a push changes it and publishes it on the `map-engine`
+  release (section 6, The map engine).
 - `cronet-build.yml` publishes the newest Chrome for Android stable build to the `cronet-runtime`
   release daily at 06:20 UTC, and moves the app's Cronet pin (`vela.cronetVersion`, section 3.6)
   on canary. It never commits to main.

@@ -190,6 +190,10 @@ jobs:
             "https://github.com/PimpinPumpkin/Vela/releases/download/tts-runtime/sherpa-onnx-1.13.3.aar"
           test "$(stat -c%s app/libs/sherpa-onnx-1.13.3.aar)" -gt 50000000
 
+      - name: Fetch the map engine
+        # Vela's own build of MapLibre Native (engine/patches), pinned in gradle.properties.
+        run: bash scripts/fetch-map-engine.sh
+
       - name: Build release APK
         env:
           VELA_KEYSTORE_PATH: ${{ runner.temp }}/vela-release.jks
@@ -201,6 +205,9 @@ jobs:
           -PappVersionCode=${{ steps.ver.outputs.code }}
           -PmaptilerKey=${{ secrets.MAPTILER_KEY }}
           ${{ vars.ABI_SPLITS == 'true' && '-PabiSplits' || '' }}
+
+      - name: Check the map engine in the APKs
+        run: bash scripts/fetch-map-engine.sh check app/build/outputs/apk/release/*.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

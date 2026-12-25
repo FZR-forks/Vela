@@ -507,6 +507,9 @@ Each picture carries the time it is to be shown, a step's time and 17 ms after i
 between pictures are even although some take longer to draw than others. The map also asks a faster
 screen to run at 60 Hz meanwhile, which makes every step a whole refresh and saves power.
 A pinch steps 60 times a second whatever the phone's temperature.
+The engine under it is Vela's own build of MapLibre (`engine/patches`; SPEC 6, The map engine). A
+picture that takes long is one that brings new tiles or places all labels again, so while the map moves
+it spreads both over several pictures.
 A drive also leaves the land-use shading (shops, plazas, pitches, school grounds) off the map
 (`DriveGround`): a driver does not read it, and it was a tenth of a frame's work.
 Pinching out flattens the camera, fully by zoom 12.5, and zooming back in past 15 tilts it
