@@ -1,6 +1,8 @@
 package app.vela.offline
 
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -41,8 +43,9 @@ class TileKeeperTest {
         val over = CountDownLatch(1)
         @Volatile var body: String? = null
         @Volatile var headers: String? = null
+        @Volatile var error: IOException? = null
         init { call.enqueue(this) }
-        override fun onFailure(call: Call, e: IOException) = over.countDown()
+        override fun onFailure(call: Call, e: IOException) { error = e; over.countDown() }
         override fun onResponse(call: Call, response: Response) { headers = response.header("Cache-Control"); body = response.body?.string(); over.countDown() }
         fun result(): String? { assertTrue("no answer", over.await(5, TimeUnit.SECONDS)); return body }
     }
@@ -74,6 +77,17 @@ class TileKeeperTest {
         assertEquals(1, asked.get())
         assertEquals("/14/3/4.pbf", Ask("/14/3/4.pbf").result())
         assertEquals(2, asked.get())
+    }
+
+    @Test fun `a failed download reaches the map as one it asks again after`() {
+        fun fails(with: IOException): IOException? {
+            TileKeeper.inner = OkHttpClient.Builder().addInterceptor { throw with }.build()
+            return Ask("/14/5/6.pbf").apply { result() }.error
+        }
+        // MapLibre tells the two kinds apart by class and takes any other for final.
+        assertTrue(fails(IOException("stream was reset")) is SocketException)
+        assertTrue(fails(java.net.UnknownHostException("tiles")) is SocketException)
+        assertTrue(fails(java.net.SocketTimeoutException("timeout")) is InterruptedIOException)
     }
 
     @Test fun `two requests for one tile share its download`() {

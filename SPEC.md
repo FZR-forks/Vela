@@ -8799,6 +8799,9 @@ is the first interceptor in MapLibre's HTTP client and keeps such a download goi
 - Canceling a request ends the wait and not the download. At most 10 downloads run with nobody
   waiting, 3 with Low data mode, 0 with the dial `tileKeeper` at 0. Past that the oldest is
   canceled.
+- A download that fails is handed to MapLibre as an `InterruptedIOException` (a timeout) or a
+  `SocketException` (anything else), which it asks again after. Any other `IOException` is final to it,
+  and the tile stays a hole until the map is moved away and back.
 - A finished tile nobody waited for is held for the next request, once, for 60 s (`HOLD_MS`) and
   up to 8 MB in all, 2 MB on a low-memory phone (`HOLD_BYTES`). A tile that was delivered is in
   MapLibre's own store and is not held. `MemoryPressure` lets go of all of them.
