@@ -233,6 +233,8 @@ android {
         // for all 4 ABIs; Vela targets arm64 phones, so drop the other ABIs' copies — they'd add
         // ~65 MB for no device we support. MapLibre and other libs stay multi-ABI (untouched).
         jniLibs {
+            // Vela's own build of the map engine (unpackMapEngine, below) goes before Maven's.
+            pickFirsts += "**/libmaplibre.so"
             excludes += listOf(
                 "**/armeabi-v7a/libonnxruntime.so", "**/armeabi-v7a/libsherpa-onnx*.so",
                 "**/x86/libonnxruntime.so", "**/x86/libsherpa-onnx*.so",
@@ -306,7 +308,7 @@ dependencies {
     implementation(libs.coil.svg) // the transit networks' signs (LineBadges)
 
     // MapLibre Native — the renderer. Only the app module touches it; :core
-    // stays UI-agnostic.
+    // stays UI-agnostic. Its native library is replaced by Vela's own build (unpackMapEngine).
     implementation(libs.maplibre.android)
     implementation(libs.androidx.car.app) // Android Auto (projection): templates + car surface
     implementation(libs.androidx.car.app.projected) // projected host connector (phone → car)
@@ -347,8 +349,48 @@ abstract class EmbedInstallProfile : DefaultTask() {
     }
 }
 
+/** Vela's own build of the map engine (SPEC 6, The map engine): the native libraries, which go before
+ *  Maven's in the APK, and the licenses of what is in them. */
+abstract class UnpackMapEngine : DefaultTask() {
+    @get:org.gradle.api.tasks.InputFile
+    @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.NONE)
+    abstract val engine: RegularFileProperty
+
+    @get:org.gradle.api.tasks.OutputDirectory
+    abstract val libraries: DirectoryProperty
+
+    @get:org.gradle.api.tasks.OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @org.gradle.api.tasks.TaskAction
+    fun unpack() {
+        libraries.get().asFile.deleteRecursively()
+        assets.get().asFile.deleteRecursively()
+        ZipFile(engine.get().asFile).use { zip ->
+            for (entry in zip.entries().asSequence().filter { !it.isDirectory }) {
+                val to = when {
+                    entry.name.startsWith("jni/") -> libraries.file(entry.name.removePrefix("jni/"))
+                    entry.name.startsWith("licenses/") -> assets.file(entry.name)
+                    else -> continue
+                }.get().asFile
+                to.parentFile.mkdirs()
+                zip.getInputStream(entry).use { from -> to.outputStream().use { from.copyTo(it) } }
+            }
+        }
+    }
+}
+
+val mapEngine = file("libs/map-engine-${providers.gradleProperty("vela.mapEngine").get()}.zip")
+if (!mapEngine.exists()) logger.warn("w: ${mapEngine.name} is not in app/libs: this build ships MapLibre's own library (docs/BUILDING.md)")
+
 // The chip digit on each per-chip APK's versionCode (see `splits` in android {}).
 androidComponents {
+    if (mapEngine.exists()) onVariants { variant ->
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val unpack = tasks.register<UnpackMapEngine>("unpack${name}MapEngine") { engine.set(mapEngine) }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(unpack, UnpackMapEngine::libraries)
+        variant.sources.assets?.addGeneratedSourceDirectory(unpack, UnpackMapEngine::assets)
+    }
     onVariants(selector().withBuildType("release")) { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
         val embed = tasks.register<EmbedInstallProfile>("embed${name}InstallProfile") {

@@ -767,6 +767,16 @@ All of this has been seen on an emulator with software graphics and in unit test
   shields and lanes alone, the "Then" tab with its arrow alone, an arrival, a roundabout, and
   TalkBack reading each arrow.
 
+#### The map engine
+
+- The map draws with Vela's own build of MapLibre (SPEC 6, The map engine): MapLibre's core tests on
+  an emulator (what passes with Maven's library passes with this one), the same map at seven zooms in
+  stills, and the engine's own time a picture, about half. An emulator draws no map text here, so
+  labels, road shields and the names along streets have not been seen with it. Look at those on a
+  phone, at the traffic colors and the location dot, then compare pictures a second, the map
+  thread's time and the app's memory over the same pinches with Traffic on. The car map
+  (drawn with `MapSnapshotter`) and phones with 32-bit processors have not been tried.
+
 #### Position and the dot
 
 - On a route that drives a street both ways on one line (out to a U-turn and back), the arrow
