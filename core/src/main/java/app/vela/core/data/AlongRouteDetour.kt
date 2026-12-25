@@ -78,7 +78,7 @@ object AlongRouteDetour {
 
     /** The matrices in [body], or null when the router did not say `Ok` or sent no matrices. */
     internal fun parseTable(body: String): Table? {
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+        val root = runCatching { app.vela.core.util.PlainJson.parse(body, json).jsonObject }.getOrNull() ?: return null
         if (root["code"]?.jsonPrimitive?.content != "Ok") return null
         fun matrix(key: String): List<List<Double?>>? = root[key]?.jsonArray?.map { row ->
             row.jsonArray.map { if (it is JsonNull) null else it.jsonPrimitive.doubleOrNull }
