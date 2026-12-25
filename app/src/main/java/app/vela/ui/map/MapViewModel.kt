@@ -5522,7 +5522,8 @@ class MapViewModel @Inject constructor(
             // First page only unless the full-load setting is on: every page past the first is
             // another feed request, and the All reviews page has the rest.
             val fullLoad = app.vela.ui.FullPlaceLoad.on.value || force
-            val reviewCap = if (fullLoad) 50 else FIRST_REVIEWS
+            // Google's limited view has five and nothing behind them: waiting for more only held the bar.
+            val reviewCap = if (app.vela.web.GoogleStanding.limited.value) LIMITED_REVIEWS else if (fullLoad) 50 else FIRST_REVIEWS
             // FIRST PAGE = ONE REQUEST (2026-09-23): the feed RPC the place page's Reviews tab makes
             // answers a plain request with Calibration.rpcContext. The hidden page scrape (a whole
             // Google web app plus a feed request per scroll) is the fallback, and the full load.
@@ -12859,6 +12860,8 @@ class MapViewModel @Inject constructor(
         /** What a place tap loads before "More photos" / All reviews (2026-09-23, FullPlaceLoad off). */
         const val FIRST_PHOTOS = 6
         const val FIRST_REVIEWS = 10
+        /** All the reviews Google gives a session in its limited view. */
+        const val LIMITED_REVIEWS = 5
         /** Per-place cache ages, the defaults of [PlaceCacheDials]. */
         const val PHOTOS_CACHE_MS = 6 * 3_600_000L
         const val REVIEWS_CACHE_MS = 6 * 3_600_000L

@@ -839,7 +839,7 @@ request a Google page makes afterward at `WebProxy.intercept`, with the proxy on
 week, and the diagnostics export carries `googleRequests`. MapLibre's own tile fetches (the
 satellite fallback, the car map's traffic raster) are not counted; the phone's traffic layer is, as
 "traffic". The hidden reviews page costs about 137
-requests per load, measured on a Pixel 9.
+requests per load on a Pixel 9 loaded whole, 13 to 31 without its pictures and map (3.7).
 
 #### Dials
 
@@ -862,7 +862,7 @@ requests per load, measured on a Pixel 9.
 | --- | --- | --- |
 | Photos | one `hspqX` request for 50 (`MapDataSource.placePhotoPage`, `PHOTO_COUNT`), each photo dated | retried while empty. After the last empty answer the sheet keeps the search's hero photo and "More photos" walks the page |
 | More photos | the next `hspqX` page, one request each | one retry, then the full page walk, which also brings the photo categories |
-| Reviews | the page scrape, capped at `FIRST_REVIEWS` (10). `requestReviews` arms it and `ensureReviews` starts it when the Reviews tab's area is on screen, never during a drive | up to 2 more scrapes when fewer than min(4, review count) came back |
+| Reviews | the page scrape, capped at `FIRST_REVIEWS` (10), or at `LIMITED_REVIEWS` (5) while Google gives the limited view (`GoogleStanding`), which has no more. `requestReviews` arms it and `ensureReviews` starts it when the Reviews tab's area is on screen, never during a drive | up to 2 more scrapes when fewer than min(4, review count) came back |
 | Details | nothing when the search reply has popular times, a review count, an address and weekly hours. Else one plain request of the details search (`MapDataSource.placeDetails`, parsed by `PopularTimesParser`) | retried while popular times are missing. The details page only when no try returned popular times or a count, and not during a drive or with the route chooser up |
 
 - A one-request load gets `placeTries()` tries (dial `placeTries`, default 3, range 1 to 5).
@@ -960,6 +960,12 @@ The base class owns:
   Google page otherwise keeps its compositor and timers running, measured at about 27% of app
   CPU during a map pan. `pauseTimers()` is process-wide and is not used.
 - The reap after 120 s idle (`reapIdleMs`), and at once under severe memory pressure.
+- Keeping pictures, map tiles and fonts out (`shouldBlockResource`, `WebDirectionsResourceFilter`
+  with `keepStyles`; dial `leanPages`). A scrape reads text and picture addresses, and reviewers'
+  photos keep theirs. The stylesheets stay for the lists that load by being scrolled. A landmark's
+  reviews page sends Google 13 to 31 requests instead of 79 to 120. Two pages load whole: the
+  popular-times page, which is there to give the session what a browser's visit gives it, and the
+  photo walk, because Google's script takes a photo that does not load off the page.
 - Blocking non-http(s) schemes. A fetcher can refuse hosts through `allowNavigation`; the photo
   walk stays on google.com.
 - Console errors logged under `VelaWeb`.
@@ -983,9 +989,14 @@ Rules for a fetcher:
   whose list is still loading is never clicked again, because that restarts its render.
 - Every text test on a tab or button runs through `STRIP_PLACE_NAME_JS` first. Google puts the
   place name in those labels, and a name can contain a review word in some language.
-- The script ticks every 250 ms. It ends at the cap, or when cards are on screen and the list
-  is idle: 13 ticks at the bottom and 18 without growth once the full list is open, 9 and 9
-  before that. "Cards on screen" is tested per tick and never latched, because the overview's
+- The script goes in as the page starts, looks for the tabs every 100 ms for up to `MAX_LOAD_MS`
+  (7 s), and starts its count then. It runs once per page, and a page that forwards to another gets
+  it again.
+- The script ticks every 250 ms. It ends two ticks after the cap (a card is often
+  taken before its whole text is in), or when cards are on screen and the list is idle: 13 ticks at
+  the bottom and 18 without growth once the full list is open, 9 and 9 before that. The bottom is
+  where no panel gets further down than it has been: one that springs back does not count as
+  moving. "Cards on screen" is tested per tick and never latched, because the overview's
   preview cards render just before the tab click blanks the panel. It stops at 130 ticks
   regardless.
 - The star histogram comes from the same page (`onHistogram`, rows parsed by
@@ -12732,6 +12743,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `keepUpdatingShow` | unset | 1 or 2, else none | adb-only | `KeepUpdating.kt` | shows the "Keep Vela updating" notice (1) or the "The update didn't install" message (2) at this launch on any phone, past every other test, and Settings > About's row as on a phone that checks (15, Keep Vela updating) |
 | `lanesHeal` | 1 | switch | remote+adb | `RouteHeal.kt` | a reroute's route whose matched stretches went without lane detail is re-checked on the fast cadence and the same course with lanes replaces it (4.6, Rechecks and faster routes); 0 keeps it |
 | `layerDump` | unset | text | adb-only | `MapLayerDump.kt` | each new value logs the map's layer stack once under `VelaLayers` (`scripts/map-layer-order.sh`); set before the map is created, so restart the app |
+| `leanPages` | 1 | switch | remote+adb | `HiddenWebView.kt` | hidden Google pages load without pictures, map tiles and fonts, and the reviews reader starts as its page does (3.7); 0 loads them whole and waits for the page's end |
 | `letterRouteJoin` | 1 | switch | remote+adb | `NavStrings.kt` | English says a route number written as one letter, a space and the number ("E 4", "A 100") as the letter and the number (9.1); 0 says a compass letter as its word and lets an "A" read as the article |
 | `lineNamedFallback` | 1 | switch | remote+adb | `DirectionsDials.kt` | with the open router silent, Google's top route has its turns named from the map tiles, marked short of names (4.1); 0 sends Google's abbreviated steps |
 | `lodPitch` | 30 | 20 to 90 | remote+adb | `VelaMapView.kt` | tilt in degrees past which far tiles load at a lower zoom; 90 turns tile level of detail off. Read at map creation |

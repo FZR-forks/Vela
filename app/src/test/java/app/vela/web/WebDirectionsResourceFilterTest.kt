@@ -22,4 +22,12 @@ class WebDirectionsResourceFilterTest {
         assertFalse(WebDirectionsResourceFilter.shouldBlock("www.gstatic.com", "/_/mss/boq-geo/_/js/k=boq.Maps.en/m=base", isMainFrame = false))
         assertFalse(WebDirectionsResourceFilter.shouldBlock("www.google.com", "/maps/rpc/directions", isMainFrame = false))
     }
+
+    @Test
+    fun `a page whose layout matters keeps its stylesheets and nothing else more`() {
+        assertFalse(WebDirectionsResourceFilter.shouldBlock("www.gstatic.com", "/maps/style.css", isMainFrame = false, keepStyles = true))
+        assertTrue(WebDirectionsResourceFilter.shouldBlock("www.google.com", "/maps/vt/pb=123", isMainFrame = false, keepStyles = true))
+        assertTrue(WebDirectionsResourceFilter.shouldBlock("lh3.googleusercontent.com", "/p/AF1Qip", isMainFrame = false, keepStyles = true))
+        assertFalse(WebDirectionsResourceFilter.shouldBlock("www.google.com", "/maps/_/MapsWizUi/data/batchexecute", isMainFrame = false, keepStyles = true))
+    }
 }

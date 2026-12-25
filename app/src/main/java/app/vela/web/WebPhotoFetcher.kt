@@ -246,6 +246,10 @@ class WebPhotoFetcher @Inject constructor(
         view.layout(0, 0, WV_WIDTH, WV_HEIGHT)
     }
 
+    /** Loaded whole: a picture that does not load is taken off the page by Google's script, the
+     *  place's main photo first, and the walk then misses it. */
+    override fun shouldBlockResource(request: android.webkit.WebResourceRequest) = false
+
     override fun onPageFinished(view: WebView, url: String?, requestId: String) {
         warming?.let { w -> main.postDelayed({ if (!w.isCompleted) w.complete(Unit) }, WARM_SETTLE_MS); return }
         main.postDelayed({ inject(requestId, caps[requestId] ?: 80) }, SETTLE_MS)

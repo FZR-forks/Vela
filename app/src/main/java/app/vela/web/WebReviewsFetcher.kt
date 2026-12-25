@@ -37,10 +37,6 @@ class WebReviewsFetcher @Inject constructor(
     private val partial = ConcurrentHashMap<String, (List<Review>) -> Unit>()
     private val caps = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val hists = ConcurrentHashMap<String, (List<Int>) -> Unit>()
-    // Request ids whose scraper is already in the page: the settle timer and the load cap race
-    // to inject it, and only the first may.
-    private val injected = java.util.Collections.synchronizedSet(HashSet<String>())
-
     override fun bridge(): Any = ReviewBridge()
 
     private inner class ReviewBridge {
@@ -52,6 +48,7 @@ class WebReviewsFetcher @Inject constructor(
         // WebView's JavaBridge thread, so the callback must be thread-safe.
         @JavascriptInterface
         fun onProgress(id: String, n: Int) {
+            android.util.Log.d("VelaWeb", "reviews: $n so far")
             progress[id]?.invoke(n)
         }
 
@@ -122,7 +119,6 @@ class WebReviewsFetcher @Inject constructor(
                 partial.remove(reqId)
                 caps.remove(reqId)
                 hists.remove(reqId)
-                injected.remove(reqId)
             }
             val parsed = if (raw.isNullOrEmpty()) emptyList() else runCatching { ReviewsWebParser.parse(raw) }.getOrDefault(emptyList())
             diag.record(
@@ -139,6 +135,12 @@ class WebReviewsFetcher @Inject constructor(
     override fun allowNavigation(url: Uri): Boolean {
         val host = url.host.orEmpty()
         return host == "google.com" || host.endsWith(".google.com")
+    }
+
+    /** The script goes in as the page starts and waits for the tabs itself, so the list is opened
+     *  when it can be, not when the last script is in. */
+    override fun onPageStarted(view: WebView, url: String?, requestId: String) {
+        if (leanPages()) inject(requestId)
     }
 
     override fun configure(view: WebView) {
@@ -185,10 +187,11 @@ class WebReviewsFetcher @Inject constructor(
         main.postDelayed({ inject(requestId) }, SETTLE_MS)
     }
 
-    /** Start the scrape for request [id] once: the page-finish settle and the load cap both call
-     *  this, and a request that is gone (timed out, superseded) gets nothing injected. */
+    /** Start the scrape for request [id]. The page's start, its end and the load cap all call this,
+     *  and the script itself runs once in a page: one that forwards to another gets it in both. A
+     *  request that is gone (timed out, superseded) gets nothing. */
     private fun inject(id: String) {
-        if (!isPending(id) || !injected.add(id)) return
+        if (!isPending(id)) return
         webView?.evaluateJavascript(JsNames.of(extractScript(id, caps[id] ?: 50)), null)
     }
 
@@ -228,10 +231,12 @@ class WebReviewsFetcher @Inject constructor(
         val idj = "\"" + id.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
         return """
             (function(){
-              var ID=$idj, tries=0, opened=false, acc={}, accN=0, lastN=0, noGrow=0, atBottom=0;
+              if(window.VelaBridgeRun===$idj) return;
+              window.VelaBridgeRun=$idj;
+              var ID=$idj, B0=Date.now(), tries=0, opened=false, acc={}, accN=0, lastN=0, noGrow=0, atBottom=0;
               try{ VelaBridge.onInfo(ID, JSON.stringify({start:1,title:(document.title||'').slice(0,40),url:location.pathname.split('/@')[0].slice(0,60),ready:document.readyState,w:window.innerWidth,h:window.innerHeight})); }catch(e){}
               window.onerror=function(m,src,l){ try{ VelaBridge.onInfo(ID,'jserror '+m+' @'+l); }catch(e){} };
-              var openedAt=-1, lastRep=-1, openedBy='', sawEntry=false, everCards=false, btnReclicks=0, allClicked=false;
+              var openedAt=-1, fullAt=-1, lastRep=-1, openedBy='', sawEntry=false, everCards=false, btnReclicks=0, allClicked=false;
               var CAP=$cap;
               // The rating sits at the FRONT of the star widget's aria-label in every language
               // ("5 stars", "5 顆星", "5 étoiles"), so read the leading number rather than looking
@@ -327,13 +332,17 @@ class WebReviewsFetcher @Inject constructor(
               // final result, so a partial is always a prefix-consistent snapshot of the final list.
               function snap(){ var o=[]; for(var k in acc) o.push(acc[k]); return o.slice(0,CAP); }
               // Scroll each tall left-column panel down by ~80% of a viewport (windows overlap so no
-              // card is skipped past). Returns true if anything actually moved (false ⇒ at the bottom).
+              // card is skipped past). Returns true if anything got further down than it ever was (false
+              // means the bottom). A panel that springs back is not moving: counted as such, it kept
+              // the scrape of a short list going to its 33 s limit.
+              var deepest=new WeakMap();
               function scrollStep(){
                 var moved=false;
                 try{ [].slice.call(document.querySelectorAll('div')).forEach(function(d){
                   if(d.scrollHeight>d.clientHeight+200 && d.clientHeight>250 && d.getBoundingClientRect().left<640){
-                    var before=d.scrollTop; d.scrollTop=Math.min(d.scrollHeight, d.scrollTop+Math.round(d.clientHeight*0.8));
+                    var before=Math.max(d.scrollTop, deepest.get(d)||0); d.scrollTop=Math.min(d.scrollHeight, d.scrollTop+Math.round(d.clientHeight*0.8));
                     if(d.scrollTop>before+5) moved=true;
+                    deepest.set(d, Math.max(before, d.scrollTop));
                   }
                 }); }catch(e){}
                 // Narrow layout (the hidden WebView is ~450 CSS px wide on a 2.75x phone): the
@@ -376,6 +385,11 @@ class WebReviewsFetcher @Inject constructor(
                   if(m) c[m[1]]=parseInt(m[2].replace(/\D/g,''),10);
                 });
                 if(c['5']!==undefined && c['1']!==undefined){ histSent=true; try{ VelaBridge.onHistogram(ID, JSON.stringify([c['5']||0,c['4']||0,c['3']||0,c['2']||0,c['1']||0])); }catch(e){} }
+              }
+              // Started before the page has drawn anything, the script looks for its tabs every 100 ms,
+              // for as long as a slow page was given before (7 s), and only then starts counting.
+              function begin(){
+                if(document.querySelector('[role="tab"]')||document.querySelector(SEL.card)||Date.now()-B0>$MAX_LOAD_MS){ tick(); } else setTimeout(begin, 100);
               }
               function tick(){
                 tries++;
@@ -445,13 +459,16 @@ class WebReviewsFetcher @Inject constructor(
                 var idle = opened ? (atBottom>=13 && noGrow>=18) : (atBottom>=9 && noGrow>=9);
                 // Done: cap hit, OR settled at the bottom with no new reviews, OR provably empty,
                 // OR ran long.
-                if( accN>=CAP || (settled && idle) || emptyDone || tries>130 ){
+                // At the cap two more ticks: a card is often taken on the tick its More was pressed,
+                // before the whole text is in.
+                if(accN>=CAP && fullAt<0) fullAt=tries;
+                if( (fullAt>=0 && tries>=fullAt+2) || (settled && idle) || emptyDone || tries>130 ){
                   try{ VelaBridge.onResult(ID, JSON.stringify(snap())); }catch(e){ try{ VelaBridge.onResult(ID,'[]'); }catch(e2){} }
                   return;
                 }
                 setTimeout(tick, 250);
               }
-              tick();
+              begin();
             })();
         """.trimIndent()
     }
