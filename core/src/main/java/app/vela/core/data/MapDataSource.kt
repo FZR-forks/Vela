@@ -39,7 +39,12 @@ interface MapDataSource {
     // `near` (the viewport), which stays the SEARCH AREA either way.
     /** [lang] (an `hl` code) asks the source for its answer in that language instead of the app's;
      *  the tap resolve uses it for a label written in another script. Null = the app's. */
-    suspend fun search(query: String, near: LatLng? = null, spanMeters: Double? = null, rankFrom: LatLng? = null, lang: String? = null): SearchResult
+    suspend fun search(
+        query: String, near: LatLng? = null, spanMeters: Double? = null, rankFrom: LatLng? = null, lang: String? = null,
+        // Called at most once, from any thread, with the first page of a search that has more to
+        // fetch: the start of the very list the answer will hold, in its order.
+        early: ((SearchResult) -> Unit)? = null,
+    ): SearchResult
 
     /** The open search: what [search] answers with Google off, and what the app asks while Google
      *  refuses search ([app.vela.core.data.google.SearchRefusal]). Empty when the source has none. */
@@ -174,7 +179,16 @@ interface MapDataSource {
         behind: List<LatLng> = emptyList(),
         // Filled in when the routes were judged against [departBearingDeg] or [behind].
         turnRound: TurnRoundVerdict? = null,
+        // A planning fetch only: called at most once, on a worker thread, with routes that can be
+        // drawn and timed while their turns are still being put together ([Route.early]). The
+        // returned list replaces them. Never called once the fetch has returned.
+        early: ((List<Route>) -> Unit)? = null,
     ): List<Route>
+
+    /** The first route Google gives with tolls avoided, its line and times only
+     *  ([Route.provisional]), or null when Google was not asked, did not answer or cannot be told
+     *  to avoid them. One request: enough to say whether the fastest route has tolls. */
+    suspend fun tollFreeLine(origin: LatLng, destination: LatLng, waypoints: List<LatLng>, avoidHighways: Boolean, avoidFerries: Boolean): Route? = null
 
     /** The time the chooser's Drive tab would show for a trip (the fastest route's, in traffic
      *  when known), for a travel-mode chip: one Google request when Google answers, the whole

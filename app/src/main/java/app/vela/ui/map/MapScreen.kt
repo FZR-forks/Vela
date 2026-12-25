@@ -3820,7 +3820,7 @@ private fun MapSurface(
         cameraLeftInsetPx = cameraLeftInset,
         // The DRAWN line has its short median jogs straightened (RouteSmoothing, user 2026-10-03);
         // the arrow rides the same line, guidance keeps the router's.
-        routePolyline = state.activeRoute?.let { it.drawPolyline ?: it.polyline }.let { p -> remember(p) { if (p == null) emptyList() else app.vela.core.nav.RouteSmoothing.roundBends(app.vela.core.nav.RouteSmoothing.removeZigzags(app.vela.core.nav.RouteSmoothing.straightenCircles(p))) } },
+        routePolyline = app.vela.core.nav.DrawnLines.of(state.activeRoute),
         // A PAUSED drive draws its line in slate (user 2026-09-21): the map should say the
         // guidance is on hold without reading the bar. Traffic spans keep their colors.
         routeColor = if (state.navPaused) ROUTE_PAUSED_COLOR else routeTrafficColor(state.activeRoute),
@@ -3838,11 +3838,7 @@ private fun MapSurface(
             else -> null
         },
         transitNavLeg = state.transitNav?.stepIndex,
-        tripEndpoints = if (state.transitNav == null && state.directionsOpen && !state.navigating && !state.replaying &&
-            state.travelMode == app.vela.core.model.TravelMode.TRANSIT && state.transitPreview == null) {
-            listOfNotNull(state.directionsOrigin?.location ?: state.myLocation) +
-                state.directionsWaypoints.map { it.location } + listOfNotNull(state.selected?.location)
-        } else emptyList(),
+        tripEndpoints = TripFit.ends(state),
         // Grayed, tappable alternates (Google-style) — only off-nav, with a chooser up.
         alternates = if (state.navigating) emptyList() else run {
             val activeIdx = state.routes.indexOf(state.activeRoute)
@@ -4121,7 +4117,7 @@ private fun BoxScope.ClassicDirectionsHost(
         onSelectRoute = vm::selectRoute,
         onStartNav = onStartNav,
         minimizeTick = dirPanTick,
-        onSteps = if (state.activeRoute != null) vm::openSteps else null,
+        onSteps = if (state.activeRoute?.early == false) vm::openSteps else null,
         onSearchAlongRoute = vm::searchAlongRoute,
         onWalkDirections = vm::walkDirections,
         onStartTransit = vm::startTransitNav,

@@ -305,6 +305,10 @@ data class Route(
     // placeholder — it gets NAMED (map-matched / snapped) only when you actually pick it to navigate,
     // so the picker loads fast and we don't snap routes you never drive. Primary route is never provisional.
     val provisional: Boolean = false,
+    /** Shown while the fetch that found it is still putting its turns together: the line and the
+     *  times are the answer's, the steps are not in. That fetch replaces it, so nothing names it
+     *  or starts a drive on it before then. Always [provisional] too. */
+    val early: Boolean = false,
     // Google's keyless fallback steps: the polyline is complete but the maneuvers are ABBREVIATED
     // for longer trips (a 6-mile route once carried 2 of ~10 turns) — the banner can't match the
     // drawn line. Set only on the OSRM-down fallback branches; NavSession's recheck silently
@@ -404,6 +408,10 @@ data class Route(
      *  the car and its step (`NavEngine.divergeBefore`). */
     val diverges: List<Diverge> = emptyList(),
 ) {
+    /** From the figures alone: equal routes have equal ones, and the line's thousands of points
+     *  are not read each time a screen that shows a route is looked up by it. */
+    override fun hashCode(): Int = (distanceMeters.hashCode() * 31 + durationSeconds.hashCode()) * 31 + polyline.size
+
     val hasLiveTraffic: Boolean get() = durationInTrafficSeconds != null
 
     /** The congestion stretches the car at [traveledM] along the line has not yet passed, the one

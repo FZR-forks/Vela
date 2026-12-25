@@ -27,7 +27,7 @@ object GoogleResponse {
         return body
     }
 
-    fun parse(body: String): JsonElement = json.parseToJsonElement(strip(body))
+    fun parse(body: String): JsonElement = app.vela.core.util.PlainJson.parse(strip(body), json)
 }
 
 /** Walk a positional path; any wrong/missing step yields null rather than throwing. */
@@ -43,8 +43,18 @@ fun JsonElement?.at(vararg path: Int): JsonElement? {
 fun JsonElement?.arr(): JsonArray? = this as? JsonArray
 fun JsonElement?.str(): String? = (this as? JsonPrimitive)?.contentOrNull
 fun JsonElement?.dbl(): Double? = (this as? JsonPrimitive)?.doubleOrNull
-fun JsonElement?.int(): Int? = (this as? JsonPrimitive)?.intOrNull
-fun JsonElement?.long(): Long? = (this as? JsonPrimitive)?.longOrNull
+fun JsonElement?.int(): Int? = (this as? JsonPrimitive)?.let { p -> plainLong(p.content)?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt() ?: p.intOrNull }
+fun JsonElement?.long(): Long? = (this as? JsonPrimitive)?.let { plainLong(it.content) ?: it.longOrNull }
+
+/** A short run of digits, with or without a minus. The library builds a reader for each number,
+ *  and a route's line is thousands of them. */
+private fun plainLong(s: String): Long? {
+    val from = if (s.startsWith('-')) 1 else 0
+    if (s.length == from || s.length > 18) return null
+    var v = 0L
+    for (i in from until s.length) { val d = s[i] - '0'; if (d !in 0..9) return null; v = v * 10 + d }
+    return if (from == 1) -v else v
+}
 
 /** Depth-first search for the first string matching [predicate]. Handy for
  *  locating a recognizable value (an encoded polyline, a "23 min" string)

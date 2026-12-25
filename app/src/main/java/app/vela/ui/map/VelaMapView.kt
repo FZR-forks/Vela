@@ -567,10 +567,11 @@ data class MapMarker(
     val placeType: String? = null,
 )
 
-/** What the results fit keys on: the markers without their fuel prices, which can land after
- *  the results do (UK prices, SPEC 5.8) and must not frame the cluster again. */
-private fun markerFitKey(markers: List<MapMarker>): Int =
-    markers.fold(markers.size) { h, m -> 31 * h + m.copy(fuelPrice = null).hashCode() }
+/** What the results fit keys on: the [lead] markers it frames, without their fuel prices. Prices
+ *  (UK, SPEC 5.8) and the later pages of a search land after the results are up and must not
+ *  frame the cluster again. */
+private fun markerFitKey(markers: List<MapMarker>, lead: Int): Int =
+    markers.take(lead.coerceAtLeast(1)).fold(1) { h, m -> 31 * h + m.copy(fuelPrice = null).hashCode() }
 
 // Last marker/ambient lists actually pushed to the GeoJSON sources, so applyData can skip a redundant
 // setGeoJson (a full symbol re-tessellation) when they're unchanged. Nulled on style reload (the fresh
@@ -1141,7 +1142,8 @@ fun VelaMapView(
     // The view to return to when a place opened from the results closes, and the tapped result
     // pin that shows without a zoom (issue #1003).
     // The results are the same when they would frame the same (a fuel price may land later).
-    val resultCam = remember { ResultCamera<MapMarker> { a, b -> markerFitKey(a) == markerFitKey(b) } }
+    val leadNow = rememberUpdatedState(fitLeadCount)
+    val resultCam = remember { ResultCamera<MapMarker> { a, b -> markerFitKey(a, leadNow.value) == markerFitKey(b, leadNow.value) } }
     val savedPinTap = rememberUpdatedState(onSavedPinTap)
     val ambientTap = rememberUpdatedState(onAmbientTap)
     val transitStopTap = rememberUpdatedState(onTransitStopTap)
@@ -1690,8 +1692,7 @@ fun VelaMapView(
     val startFramed = remember { openZoom != null && cameraTarget != null }
     var lastCameraTarget by remember { mutableStateOf<LatLng?>(if (startFramed) cameraTarget else null) }
     var lastInsetPx by remember { mutableStateOf(if (startFramed) 0 else -1) }
-    var lastFittedRouteKey by remember { mutableStateOf<Int?>(null) }
-    var lastFittedTransitKey by remember { mutableStateOf<Int?>(null) }
+    val tripFit = remember { TripFit() }
     // Whole-trip coords for the chooser fit; during transit NAV the fit narrows to the guided
     // leg's own coords (falling back to the whole trip when a leg carries no geometry).
     val transitPrevCoords = remember(transitPreview, transitNavLeg) {
@@ -1723,9 +1724,10 @@ fun VelaMapView(
     // arrow rode that copy too, which put it up to 12 m off the line wherever one was straightened:
     // the line stays on the carriageway, because straightened it sat on the median. `puckAt` maps
     // a distance on the drawn line to the same place on the copy.
-    val puckLine = remember(routePolyline) { app.vela.core.nav.RouteSmoothing.straightenJogs(routePolyline) }
-    val puckCum = remember(puckLine) { cumLengths(puckLine) }
-    val puckAt = remember(puckLine) { app.vela.core.nav.RouteSmoothing.alongOriginal(routePolyline, puckLine) }
+    // Only a drive has the arrow: a route on the chooser is not smoothed for it.
+    val puckLine = remember(routePolyline, navMode) { if (navMode) app.vela.core.nav.RouteSmoothing.straightenJogs(routePolyline) else routePolyline }
+    val puckCum = remember(puckLine) { if (puckLine === routePolyline) routeCum else cumLengths(puckLine) }
+    val puckAt = remember(puckLine, navMode) { if (navMode) app.vela.core.nav.RouteSmoothing.alongOriginal(routePolyline, puckLine) else null }
 
     // CROSS-STREET-ONLY nav labels (user 2026-07-16: "only show roads we are on or that we
     // directly cross"). Once per 400 m quantum of progress (the loop ticks every 2 s), take the loaded
@@ -6379,6 +6381,8 @@ fun VelaMapView(
             val cp = map.cameraPosition
             cp.target?.let { t -> ResultCamera.View(t.latitude, t.longitude, cp.zoom, cp.bearing, cp.tilt) }
         }
+        val tripLine = if (routePolyline.size >= 2) routePolyline else transitFitCoords
+        if (tripLine.size < 2 && !navMode) tripFit.reset()
         when {
             // A recenter TAP always wins — even if we're already on the target (the
             // `target != lastCameraTarget` guard below used to swallow it after a manual pan) or a
@@ -6533,73 +6537,34 @@ fun VelaMapView(
                 }
             }
 
-            // Keyed on the insets too, not just the geometry: minimizing the chooser shrinks the
-            // bottom inset, and re-running the fit then re-frames the route CLOSER over the freed
-            // map (user 2026-07-14); the top-card measurement landing a frame late corrects the
-            // same way instead of leaving a fit that ignored it.
-            // AUDIT FIX 2 (2026-07-15): this branch stays MATCHED during nav but its body is a
-            // no-op swallow - once the nav camera detached (Overview tap, a mid-drive pan), the
-            // nav follow branch above stopped matching and evaluation fell through HERE, whose
-            // key always mismatches in nav (the chooser insets are gone), so the next ~1 Hz
-            // recomposition fired an uninvited 800 ms whole-route flight: mid-drive pans got
-            // yanked to a route overview, reroutes-while-detached teleported the view, and the
-            // Overview tap raced its own dedicated fit (two flights, loser canceled mid-air) -
-            // the "intermittent" transition hitch. Matched-but-swallowed (not !navMode on the
-            // condition) so the branches BELOW stay unreachable during nav, same pattern as the
-            // nav follow branch's own pre-engage swallow.
-            routePolyline.size >= 2 &&
-                (navMode || (routePolyline.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraLeftInsetPx * 13 + cameraTopInsetPx) != lastFittedRouteKey) -> {
-                if (!navMode) { // in-nav framing is owned by the follow ticker + navOverviewTick
-                    lastFittedRouteKey = routePolyline.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraLeftInsetPx * 13 + cameraTopInsetPx
-                    val builder = MLLatLngBounds.Builder()
-                    routePolyline.forEach { builder.include(MLLatLng(it.lat, it.lng)) }
-                    // Reserve room at the bottom for the directions panel AND at the top for the
-                    // endpoints card, so the route's start/end frame in the VISIBLE strip between
-                    // them instead of hiding behind either (user 2026-07-14).
-                    val fp = fitPaddingBeside(map.width.toInt(), map.height.toInt(), cameraLeftInsetPx, cameraTopInsetPx, cameraBottomInsetPx, 140, mapButtonsPx)
-                    val bounds = builder.build()
-                    // A continental trip fit zooms out until nothing has context; past ~12 degrees
-                    // of span, frame the DESTINATION area instead - the end point is the part worth
-                    // seeing (user 2026-07-14), and the route line still leads off-screen toward it.
-                    val huge = bounds.latitudeSpan > 12.0 || bounds.longitudeSpan > 14.0
-                    runCatching {
-                        if (huge) {
-                            val end = routePolyline.last()
-                            flightDepth[0]++
-                            map.animateCamera(
-                                CameraUpdateFactory.newLatLngZoom(MLLatLng(end.lat, end.lng), 9.0), 800, flightCb(),
-                            )
-                            return@runCatching
-                        }
-                        flightDepth[0]++
-                        map.animateCamera(
-                            CameraUpdateFactory.newLatLngBounds(bounds, fp[0], fp[1], fp[2], fp[3]), 800, flightCb(),
-                        )
-                    }
-                }
-            }
+            // A trip is framed: its ends as directions open, the route's line or the transit trip's
+            // legs when they come, and again when the chooser or the top card gives or takes room
+            // (TripFit decides when the picture would change). In a drive the line's branch still
+            // matches and does nothing, so no branch below can take the camera from a drive whose
+            // follow is off (Overview, a pan by hand).
+            navMode && routePolyline.size >= 2 -> Unit
 
-            // Transit itinerary preview fit (issue #233): frame the expanded row's legs in the
-            // visible strip between the endpoints card and the chooser, once per (itinerary,
-            // insets) - the same grammar as the route fit above. routePolyline is empty in
-            // transit mode, so the branches never compete.
-            transitFitCoords.size >= 2 &&
-                (transitFitCoords.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraTopInsetPx) != lastFittedTransitKey -> {
-                lastFittedTransitKey = transitFitCoords.hashCode() * 31 + cameraBottomInsetPx * 7 + cameraTopInsetPx
-                val builder = MLLatLngBounds.Builder()
-                transitFitCoords.forEach { builder.include(MLLatLng(it.lat, it.lng)) }
+            tripFit.moves(tripLine, cameraLeftInsetPx, cameraTopInsetPx, cameraBottomInsetPx) -> {
+                val tripBox = tripFit.framed ?: return@AndroidView
+                // The place's own fly-to is spent, or the next pass would fly in on it.
+                lastCameraTarget = cameraTarget ?: lastCameraTarget
+                // Room at the bottom for the chooser and at the top for the endpoints card, so the
+                // trip sits in the strip between them.
                 val fp = fitPaddingBeside(map.width.toInt(), map.height.toInt(), cameraLeftInsetPx, cameraTopInsetPx, cameraBottomInsetPx, 140, mapButtonsPx)
                 runCatching {
                     flightDepth[0]++
-                    map.animateCamera(
-                        CameraUpdateFactory.newLatLngBounds(builder.build(), fp[0], fp[1], fp[2], fp[3]), 800, flightCb(),
-                    )
+                    // A continental trip has no context at the zoom that fits it: past about 12
+                    // degrees its end is framed, with the line leading off the screen.
+                    val end = tripLine.last()
+                    val update = if (tripBox.latSpan > 12.0 || tripBox.lngSpan > 14.0) CameraUpdateFactory.newLatLngZoom(MLLatLng(end.lat, end.lng), 9.0)
+                    else CameraUpdateFactory.newLatLngBounds(MLLatLngBounds.from(tripBox.north, tripBox.east, tripBox.south, tripBox.west), fp[0], fp[1], fp[2], fp[3])
+                    map.animateCamera(update, TripFit.FLIGHT_MS, flightCb())
                 }
             }
 
             resultsView != null && !navMode && svPose == null -> {
                 // The results are framed already: the view they had is the one coming back.
-                if (frameMarkers) lastFittedMarkersKey = markerFitKey(markers)
+                if (frameMarkers) lastFittedMarkersKey = markerFitKey(markers, fitLeadCount)
                 flightDepth[0]++
                 map.animateCamera(
                     CameraUpdateFactory.newCameraPosition(
@@ -6612,8 +6577,8 @@ fun VelaMapView(
                 )
             }
 
-            frameMarkers && markers.isNotEmpty() && markerFitKey(markers) != lastFittedMarkersKey -> {
-                lastFittedMarkersKey = markerFitKey(markers)
+            frameMarkers && markers.isNotEmpty() && markerFitKey(markers, fitLeadCount) != lastFittedMarkersKey -> {
+                lastFittedMarkersKey = markerFitKey(markers, fitLeadCount)
                 // Consume the pending camera target: the results-sheet inset growing nulls
                 // lastCameraTarget (to re-frame a place against the sheet), and with it null the
                 // else-branch below re-fires on the STALE center (the VM center only updates on
@@ -6735,6 +6700,14 @@ fun VelaMapView(
             }
         }
     }
+    StartPictureLayer(
+        mapView, mapRef,
+        open = remember { (cameraTarget ?: myLocation)?.let { app.vela.ui.StartCamera(it, openZoom?.takeIf { cameraTarget != null } ?: app.vela.ui.StartView.HOME_ZOOM) } },
+        look = "v${app.vela.BuildConfig.VERSION_CODE}|$styleUri|dark=$darkTheme|amoled=$amoled|pal=${app.vela.ui.MapColors.current()}|sat=$satelliteOn|topo=$topographyOn|traffic=$trafficOn|transit=$transitOn|" +
+            "hn=${app.vela.ui.HouseNumbers.level.value}|names=${app.vela.ui.MapNames.mode.value}|${androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.locales}|${it.fontScale}|${it.densityDpi}" }}",
+        plain = markers.isEmpty() && routePolyline.isEmpty() && transitPreview == null && !navMode && !navFreeDrawn && stopPins.isEmpty() &&
+            destinationPin == null && candidatePin == null && previewTarget == null && svPose == null && drawDots == null && !replaying,
+    )
     androidx.compose.foundation.layout.Box(
         // drawRect with an alpha, not graphicsLayer alpha: a layer alpha under 1 renders into an
         // offscreen buffer, a full-screen one during the cut's own tile burst.

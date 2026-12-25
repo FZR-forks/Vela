@@ -141,7 +141,7 @@ object ValhallaRouter {
      *  takes a highway, toll or ferry when nothing else reaches. The trip summary's `has_*` flags
      *  say whether it did. No summary counts as used. */
     internal fun usesAvoided(text: String, tolls: Boolean, highways: Boolean, ferries: Boolean): Boolean {
-        val s = runCatching { json.parseToJsonElement(text).jsonObject["trip"]?.jsonObject?.get("summary")?.jsonObject }.getOrNull()
+        val s = runCatching { app.vela.core.util.PlainJson.parse(text, json).jsonObject["trip"]?.jsonObject?.get("summary")?.jsonObject }.getOrNull()
             ?: return true
         fun has(k: String) = s[k]?.jsonPrimitive?.booleanOrNull ?: false
         return (tolls && has("has_toll")) || (highways && has("has_highway")) || (ferries && has("has_ferry"))
@@ -453,7 +453,7 @@ object ValhallaRouter {
         val client = http.newBuilder().callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
-            val trip = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["trip"]?.jsonObject ?: return@use null
+            val trip = app.vela.core.util.PlainJson.parse(resp.body?.string().orEmpty(), json).jsonObject["trip"]?.jsonObject ?: return@use null
             val summary = trip["summary"]?.jsonObject ?: return@use null
             val line = trip["legs"]?.jsonArray?.firstOrNull()?.jsonObject?.get("shape")?.jsonPrimitive?.contentOrNull
                 ?.let { PolylineCodec.decode(it, PRECISION) }?.takeIf { it.size >= 2 } ?: return@use null
@@ -548,7 +548,7 @@ object ValhallaRouter {
     fun parseEdges(text: String): List<Edge>? = runCatching { parseEdgesOrThrow(text) }.getOrNull()
 
     private fun parseEdgesOrThrow(text: String): List<Edge>? {
-        val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
+        val root = runCatching { app.vela.core.util.PlainJson.parse(text, json).jsonObject }.getOrNull() ?: return null
         val pts = root["shape"]?.jsonPrimitive?.contentOrNull?.let { PolylineCodec.decode(it, PRECISION) } ?: return null
         val raw = root["edges"]?.jsonArray?.map { it.jsonObject } ?: return null
         // A reply with node data gives each edge's end node, also one with no other road there; a
@@ -777,7 +777,7 @@ object ValhallaRouter {
      * [car]: a route for a car (costing `auto`), whose same-name slight bends follow [carSlight].
      */
     internal fun parse(text: String, check: NameCheck?, departSaid: Boolean = true, car: Boolean = false): List<Route> {
-        val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return emptyList()
+        val root = runCatching { app.vela.core.util.PlainJson.parse(text, json).jsonObject }.getOrNull() ?: return emptyList()
         val main = root["trip"]?.jsonObject?.let { parseTrip(it, check, departSaid, car) } ?: return emptyList()
         val alts = root["alternates"]?.jsonArray?.mapNotNull { it.jsonObject["trip"]?.jsonObject?.let { t -> parseTrip(t, car = car) } }.orEmpty()
         return listOf(main) + alts

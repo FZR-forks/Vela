@@ -103,6 +103,9 @@ class WebPopularTimesFetcher @Inject constructor(
         cm.setAcceptThirdPartyCookies(view, true)
     }
 
+    /** Loaded whole: these pages are here to give the session what a browser's visit gives it. */
+    override fun shouldBlockResource(request: android.webkit.WebResourceRequest) = false
+
     override fun onPageFinished(view: WebView, url: String?, requestId: String) {
         val w = warm ?: return
         if (w.isCompleted) return
