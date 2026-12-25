@@ -473,7 +473,7 @@ The details page loads only when no try returned popular times or a review count
 during a drive or with the route chooser open.
 
 A Google listing whose replies named no Street View panorama gets one more request once the
-details are in: the nearest panorama on its street, for the thumbnail (`thumbPano`). It is
+first details reply is in: the nearest panorama on its street, for the thumbnail (`thumbPano`). It is
 skipped with Load photos off, with Load photos only when I tap on, and with Google off.
 
 Both RPCs need the header `x-maps-diversion-context-bin` (`Calibration.rpcContext`, `CAE=`).

@@ -4933,6 +4933,8 @@ class MapViewModel @Inject constructor(
             val cachedDetails = fidKey?.let { placeCacheGet(detailsCache, it, PlaceCacheDials.detailsMs()) }
             // Each reply is shown as it lands; only popular times wait on the retries.
             var focused = if (cachedDetails == null && tuneOn("nativeDetails")) focusedSearch()?.also { mergeDetails(p, it) } else null
+            // The first reply names the place's panorama if any does: not after the retries, which wait seconds.
+            if (focused != null) thumbPano(p)
             if (placeTries() >= 2 && cachedDetails == null && tuneOn("nativeDetails") && focused?.popularTimes == null) {
                 delay(placeRetryWait(1))
                 if (_state.value.selected?.id != p.id) return@launch
@@ -4958,12 +4960,12 @@ class MapViewModel @Inject constructor(
             // Only an answer counts: a fetch that failed or was skipped says nothing about charts.
             if (d != null && p.isListing()) app.vela.ui.PopularTimesHint.answered(d.popularTimes != null || p.popularTimes != null)
             _state.update { st -> if (st.selected?.id != p.id) st else st.copy(loadingDetails = false) }
-            thumbPano(p)
+            if (focused == null) thumbPano(p)
         }
     }
 
     /**
-     * The Street View thumbnail above the card, for a listing neither of whose search replies
+     * The Street View thumbnail above the card, for a listing neither of whose first two replies
      * named a panorama (some businesses had a thumbnail and some none, 2026-10-18): the nearest
      * panorama on the place's street, the lookup the Street View button makes, faced at the
      * place. Only for a Google listing, which Google was already asked about by name, so its

@@ -427,7 +427,7 @@ Results are at `root[64][i]`, and each entry's place node is `[1]`. The keys are
 | `closedFlag` | `[1][23]` | 1 = permanently closed |
 | `editMenu` | `[1][96][5]` | "Suggest an edit" entries, kind at `[6]`; kind 3 ("Reopen this place") on a closed place. A place's own reply only, not a list |
 | `popularTimes` | `[1][84]` | `[0]` holds 7 days, each `[dow, [[hour, percent, ...], ...]]` |
-| none | regex over the entry | Street View thumbnail pano id and yaw (`SearchParser.svThumb`) |
+| none | walk of the entry's strings | Street View thumbnail pano id and yaw (`SearchParser.svThumb`) |
 
 Shape rules:
 
@@ -7063,6 +7063,9 @@ when the feature ids match. Two requests at most.
   intent. `MapLink.directions` routes `openDeepLink` to `openDirectionsLink`: a coordinate
   becomes a reverse-geocoded pin, a name runs the "navigate to" search
   (`openDirectionsOnResult`).
+- A place or search link that arrives while directions are planned, or while a stop is being
+  picked, closes them (`clearRoute`): what the link asks for would open behind the route sheet. A
+  drive under way is left alone.
 - A place-id link `maps?cid=<n>` (Vela's own place shares are this form) says nothing about
   where or what the place is: `MapLink.cid`. `openDeepLink` has `WebCidResolver` load it in a
   hidden page, where Google rewrites the address to the place's own URL
@@ -12345,7 +12348,7 @@ WebGL embed serves a stripped shell that renders black on ANGLE. Do not retry it
 - The pano comes from the place's first search reply, else from its details reply
   (`PlaceDetails.svPanoId`, carried over in `mergeDetails` with its own yaw), else, for a Google
   listing only, from the nearest-pano lookup the Street View button makes, faced at the place
-  (`MapViewModel.thumbPano`, once the details are in), since some businesses have no pano in
+  (`MapViewModel.thumbPano`, once the first details reply is in, not after its retries), since some businesses have no pano in
   either reply. Google was already asked about that listing by name, so the lookup's point tells
   it nothing new. A tapped building, a dropped pin and a saved point never trigger it.
 - With no picture to load by itself (no pano, Load photos off or on tap, or the picture failed),

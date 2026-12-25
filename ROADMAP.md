@@ -660,6 +660,8 @@ All of this has been seen on an emulator with software graphics and in unit test
   within the hour.
 - The first page of a search (SPEC 5.6, dial `earlySearch`): one camera move, no row jumping, and a
   place opened from the first page still open when the rest is in.
+- A place or search link over planned directions closes them (SPEC 5.6), and a place's Street View
+  picture comes with its first details, not seconds later (SPEC 10.7).
 
 #### Trips with stops
 

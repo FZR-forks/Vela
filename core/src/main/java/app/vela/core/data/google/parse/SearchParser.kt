@@ -23,6 +23,8 @@ import app.vela.core.model.distanceTo
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Parses the `/search?tbm=map` response.
@@ -317,11 +319,19 @@ object SearchParser {
 
     /** Google's OWN Street View pick for a result: the thumbnail URL in the entry carries the exact
      *  `panoid` and camera `yaw` the Google app opens ("copy Google" - the nearest-pano heuristics
-     *  mis-pick on set-back geocodes). Matched by REGEX over the serialized entry, not a pb index:
-     *  the URL is a distinctive constant, so this survives shape drift that would break a path. */
+     *  mis-pick on set-back geocodes). Matched by its text wherever it sits, not by a pb index: the
+     *  URL is a distinctive constant, so this survives shape drift that would break a path. The
+     *  strings are read one by one: writing the whole entry (80 KB) back out as text to search it
+     *  cost as much as parsing it, for every place of every reply. */
     internal fun svThumb(entry: JsonElement): Pair<String, Double?>? {
-        val m = SV_THUMB.find(entry.toString()) ?: return null
-        return m.groupValues[1] to m.groupValues[2].toDoubleOrNull()
+        when (entry) {
+            is JsonArray -> for (e in entry) svThumb(e)?.let { return it }
+            is JsonObject -> for (e in entry.values) svThumb(e)?.let { return it }
+            is JsonPrimitive -> if (entry.isString && "streetviewpixels" in entry.content) {
+                SV_THUMB.find(entry.content)?.let { m -> return m.groupValues[1] to m.groupValues[2].toDoubleOrNull() }
+            }
+        }
+        return null
     }
 
     /** A 1–4 price level from Google's price label: its lower dollar bound, bucketed
