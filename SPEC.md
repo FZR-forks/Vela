@@ -427,7 +427,7 @@ Results are at `root[64][i]`, and each entry's place node is `[1]`. The keys are
 | `closedFlag` | `[1][23]` | 1 = permanently closed |
 | `editMenu` | `[1][96][5]` | "Suggest an edit" entries, kind at `[6]`; kind 3 ("Reopen this place") on a closed place. A place's own reply only, not a list |
 | `popularTimes` | `[1][84]` | `[0]` holds 7 days, each `[dow, [[hour, percent, ...], ...]]` |
-| none | regex over the entry | Street View thumbnail pano id and yaw (`SearchParser.svThumb`) |
+| none | walk of the entry's strings | Street View thumbnail pano id and yaw (`SearchParser.svThumb`) |
 
 Shape rules:
 
@@ -6592,6 +6592,14 @@ when the feature ids match. Two requests at most.
   runs over a 2.5 km window around the user. It leads the list for a kind of place or a chain and
   follows Google's pages for a name (below). Not when Google answers with an area or an address
   (3.2, Other locations of a business), which is shown alone, nor for a search over a named town.
+- The first page is shown as soon as it is in (`search(early = ...)`, dial `earlySearch`): the later
+  pages only add rows after it, so the list opens and the map frames its leading results while they
+  load. Not for an address, "Search this area", a "Navigate to", the opening-soon rule, or a name
+  still to be looked for around the user, where the answer can be another list. A place opened from
+  the first page stays open when the rest lands.
+- A search with other words than the last one's empties the list and closes the open place when it
+  starts (`searchedFor`), so no old row stands under the new words. The same words again (this area,
+  the Open now chip) keep the rows until the answer.
 - `SearchPb.build` stretches the template's window to the viewport span, floored at `MIN_SPAN_M`
   (1 km) and capped at 500 km.
 - Ranking uses `rankFrom`: the user's location within about 50 km of the viewport, else the
@@ -7055,6 +7063,9 @@ when the feature ids match. Two requests at most.
   intent. `MapLink.directions` routes `openDeepLink` to `openDirectionsLink`: a coordinate
   becomes a reverse-geocoded pin, a name runs the "navigate to" search
   (`openDirectionsOnResult`).
+- A place or search link that arrives while directions are planned, or while a stop is being
+  picked, closes them (`clearRoute`): what the link asks for would open behind the route sheet. A
+  drive under way is left alone.
 - A place-id link `maps?cid=<n>` (Vela's own place shares are this form) says nothing about
   where or what the place is: `MapLink.cid`. `openDeepLink` has `WebCidResolver` load it in a
   hidden page, where Google rewrites the address to the place's own URL
@@ -12337,7 +12348,7 @@ WebGL embed serves a stripped shell that renders black on ANGLE. Do not retry it
 - The pano comes from the place's first search reply, else from its details reply
   (`PlaceDetails.svPanoId`, carried over in `mergeDetails` with its own yaw), else, for a Google
   listing only, from the nearest-pano lookup the Street View button makes, faced at the place
-  (`MapViewModel.thumbPano`, once the details are in), since some businesses have no pano in
+  (`MapViewModel.thumbPano`, once the first details reply is in, not after its retries), since some businesses have no pano in
   either reply. Google was already asked about that listing by name, so the lookup's point tells
   it nothing new. A tapped building, a dropped pin and a saved point never trigger it.
 - With no picture to load by itself (no pano, Load photos off or on tap, or the picture failed),
@@ -12682,6 +12693,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveZoomFast` | 15.45 (`ZOOM_FAST`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's fast-road zoom; read every frame |
 | `driveZoomTurn` | 16.4 (`ZOOM_TURN`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's zoom near the next turn; read every frame |
 | `earlyRoute` | 1 | switch | remote+adb | `DirectionsDials.kt` | a planned route's line and time are shown as Google's answer lands, before its turns are put together (4.1, The early route); 0 waits for the turns |
+| `earlySearch` | 1 | switch | remote+adb | `SearchKind.kt` | a search shows its first page while the pages after it are fetched (5.6); 0 waits for all of them |
 | `exitEarly` | 1 | switch | remote+adb | `VoiceDials.kt` | a drive's two-mile line before a freeway exit at the end of a long stretch (4.6, Guidance); 0 turns it off |
 | `exitEarlyM` | 3200 (`EXIT_EARLY_M`) | 1600 to 5000 | remote+adb | `VoiceDials.kt` | meters before the exit the two-mile line is said |
 | `exitEarlyMps` | 22.2 (`EXIT_EARLY_MPS`) | 0 to 40 | remote+adb | `VoiceDials.kt` | the slowest the car may be going, in m/s, for the two-mile line |
