@@ -5579,16 +5579,18 @@ since a cluster's centroid sits in the junction's middle. The corridor fetch is 
 #### Plate cameras
 
 - `FlockCameras` ships a bundled floor plus a hosted update: a gzipped `lat, lon, operator,
-  direction` TSV, about 129,000 points in the bundled July 2026 snapshot, loaded off the main
-  thread into flat arrays with a 0.1-degree grid. The loader prefers the higher version and
-  deletes a download the bundled floor has passed.
+  direction` TSV, about 129,000 points in the bundled July 2026 snapshot. `PlateCameraTable` reads
+  it off the main thread straight from the bytes into flat arrays sorted by 0.1-degree cell, with
+  one string per operator (2,207 of them). The loader prefers the higher version and deletes a
+  download the bundled floor has passed.
 - The weekly bake asks Overpass for every `surveillance:type=ALPR` node as CSV (157,576 nodes,
   7 MB, in November 2026; the same reply as JSON is 59 MB and ran past the servers' gateway
   timeouts). It tries the three servers in order, twice, ten minutes apart. No answer, or one
   under 90 percent of the published count, keeps the published file and ends the run with a
   warning.
 - With a route up (chooser or drive) only cameras on a shown route draw (`FlockCameras.along`,
-  45 m and facing the road). With no route the layer shows the viewport's.
+  45 m and facing the road; `CameraFacing.Finder` holds each camera to the 32-segment pieces of the
+  line whose box it is in). With no route the layer shows the viewport's.
 - Badges cluster at 40 m: below z16 one badge per cluster, from z16 one badge and a facing cone
   per head. The badge carries no count.
 - Direction (`CameraFacing`): the camera's facing against the nearest non-degenerate route
