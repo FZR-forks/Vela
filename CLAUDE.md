@@ -482,6 +482,8 @@ signed file the app fetches at launch (SPEC 11).
   the GPS fix rate is main-thread work.
 - `dumpsys gfxinfo` cannot see the map, which draws on its own GL thread. Use
   `debug.vela.fps` (read at map creation) and `scripts/map-fps.sh`.
+- How long a wait is, app against app: `scripts/speed/race.py` (a cold start to a drawn map, a drive
+  opened from a link), read off a film of the screen.
 - How even a zoom is: `scripts/jitter/zoom_trace.sh out.pb [app id]` traces scripted pinches over a
   fixture city, and `scripts/jitter/zoom_frames.py out.pb` prints the share of pictures that came on
   the screen's next step, a step late or later, and the render thread's time for each. `scripts/jitter/phone_session.sh`
@@ -673,7 +675,8 @@ signed file the app fetches at launch (SPEC 11).
 - Log tags worth knowing: `VelaDirections`, `VelaSteps`, `VelaCapture` and `VelaSpeak` (set to
   DEBUG; `VelaSpeak` prints every spoken line and every line prepared ahead (`prepare:`), names
   included, so only on a test phone), `VelaTiles` (set to DEBUG: every tile download with its level,
-  size and time), `VelaTraffic` (set to DEBUG: every traffic tile made, with its level and times), `VelaTap`, `VelaSearch`, `VelaTransit`, `VelaDelta`,
+  size and time), `VelaTraffic` (set to DEBUG: every traffic tile made, with its level and times), `VelaNet` (set to
+  DEBUG: every request's time and where it went, no address), `VelaTap`, `VelaSearch`, `VelaTransit`, `VelaDelta`,
   `VelaUpdate`, `VelaWeb`, `VelaSession`,
   `VelaFps`, `VelaCar`, `VelaSim`, `VelaPassAlert`, `VelaDot` (`setprop debug.vela.tune.dotLog 1`),
   `VelaCookies` (`setprop debug.vela.tune.cookieLog 1`: each Google request's cookies by count,

@@ -13020,6 +13020,16 @@ from GitHub (5.8). With "Use Vela without Google" on, only the open services are
   navigation start's destination label, keeps only the host of a URL, blanks `cid` values and
   drops page-text detail. Counts, zoom levels and error text stay. A breadcrumb that can carry a
   name or an address needs a case in `DiagScrubTest`.
+- `setprop log.tag.VelaNet DEBUG` prints one line a request (`NetTimes`, on the shared client, the
+  tile client and the road-name tiles): a Google request's kind or another host with the first plain
+  word of its path, the status, the time, and its parts (name lookup, connect, first byte), bytes
+  and protocol. No other part of the address is printed, since it can hold a place. The read of the
+  property is per request, so it needs no restart. Google requests that go over Cronet are not on it.
+- `scripts/speed/race.py` films apps doing the same step in turns (a cold start to a drawn map, a
+  drive opened from a link with the app in memory or not, a search or a landmark from a link) and
+  prints when the route line, the sheet and the map were on screen, on the phone's own clock. On an
+  emulator Wi-Fi is turned off first: its virtual Wi-Fi takes about 500 ms for every new TCP
+  connection, the mobile path 40 ms.
 - A page probe logs the path only up to `/@`, where Google puts a coordinate derived from the
   session.
 - `SettingsDump.line` puts the settings on one line in a crash report and at the start of a
