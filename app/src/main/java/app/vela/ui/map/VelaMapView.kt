@@ -3883,6 +3883,8 @@ fun VelaMapView(
         var lastNanos = 0L
         var paceReadNs = 0L
         var paceHand = false
+        var paceRest = false
+        val restPx = floatArrayOf(Float.NaN, Float.NaN) // the arrow on screen last step, while the view rests
         var paceNs = 0L
         var paceHz = 60f
         kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { drawGate.hold(0L) }
@@ -3919,7 +3921,17 @@ fun VelaMapView(
             val hand = pinchFollows[0]
             val paced = lastNanos != 0L && navPuck.engaged && navFollowingHolder.value && !shoving[0] &&
                 (hand || (!scaling[0] && !twoDown[0]))
-            if (!paced) drawGate.hold(0L) else {
+            // A map that has left the car and stands still steps at the same rates: only the arrow moves.
+            // Asked on every display frame, so whatever moves the camera next is drawn at the full rate.
+            val resting = !paced && lastNanos != 0L && navPuck.engaged && !navFollowingHolder.value && !shoving[0] &&
+                !scaling[0] && !twoDown[0] && !drawGate.underHand && navPuck.rest.still(mapRef?.cameraPosition, now) &&
+                app.vela.ui.AppTune.on("driveRest", true)
+            if (resting != paceRest) {
+                paceRest = resting
+                paceReadNs = 0L
+                restPx.fill(Float.NaN)
+            }
+            if (!paced && !resting) drawGate.hold(0L) else {
                 if (hand != paceHand || now - paceReadNs > 1_000_000_000L) {
                     paceReadNs = now
                     paceHand = hand
@@ -3927,7 +3939,7 @@ fun VelaMapView(
                     // A picture-in-picture window is small: what moves in it moves few pixels.
                     paceNs = navPuck.pacer.stepNs(paceHz, HeatCap.warm || navPuck.framer.pip, hand)
                     drawGate.hold(paceNs)
-                    drawGate.readScreen(mapView.display, paceHz)
+                    if (paced) drawGate.readScreen(mapView.display, paceHz)
                 }
                 drawGate.hold(paceNs)
                 if (!DriveFramePacer.due(now - lastNanos, paceNs, paceHz)) continue
@@ -4531,7 +4543,17 @@ fun VelaMapView(
                             idleFrames = 0
                         } else {
                             val scr = cam.projection.toScreenLocation(MLLatLng(pt.lat, pt.lng))
-                            showPuck(style, pt, scr.x, scr.y, navPuck.displayBearing.toDouble(), live.bearing, live.tilt)
+                            if (resting) {
+                                if (!restPx[0].isNaN() && dtRaw > 0.0) {
+                                    val was = navPuck.pacer.slow
+                                    navPuck.pacer.moved(kotlin.math.hypot(scr.x - restPx[0], scr.y - restPx[1]) / dtRaw, dtRaw)
+                                    if (navPuck.pacer.slow != was) paceReadNs = 0L
+                                }
+                                restPx[0] = scr.x; restPx[1] = scr.y
+                            }
+                            if (!resting || navPuck.rest.arrowDue(scr.x, scr.y, navPuck.displayBearing.toDouble(), now))
+                                showPuck(style, pt, scr.x, scr.y, navPuck.displayBearing.toDouble(), live.bearing, live.tilt)
+                            if (resting) drawGate.stepped(now)
                         }
                     } else dropPuckOverlay()
                 }
@@ -4557,7 +4579,7 @@ fun VelaMapView(
                 // (Dashed walk/bike lines keep their plain style - dasharray disables gradients.)
                 val piecesPending = slotState[1] >= 0 || slotState[5] >= 0
                 if (!dashHolder.value && routeCum.isNotEmpty() && routeCum.last() > 0.0 && (piecesPending || buffersReset ||
-                    kotlin.math.abs(navPuck.progressM - lastGradM[0]) > (mPerPxHolder[0] * NAV_CUT_STEP_DP).coerceIn(0.25, 8.0))
+                    kotlin.math.abs(navPuck.progressM - lastGradM[0]) > (mPerPxHolder[0] * NAV_CUT_STEP_DP).coerceIn(0.25, if (resting) RestingView.CUT_STEP_M else 8.0))
                 ) {
                     lastGradM[0] = navPuck.progressM
                     if (splitReset[0]) {
@@ -11599,6 +11621,7 @@ private class NavPuck {
                                   // exactly when the resume fix needs the window big)
     val driveCam = DriveCamera()  // the drive's zoom and tilt
     val pacer = DriveFramePacer() // how often the followed camera steps
+    val rest = RestingView()      // a map that has left the car and stands still
     val framer = NavFramer()      // where the camera puts the arrow, and the zoom's pull-back (NavFraming)
 }
 

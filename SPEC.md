@@ -4620,8 +4620,9 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   in an event on its own queue, until the camera has stepped, or for `WAIT_STEPS` (1.5) steps' time from
   the last frame's start when it does not, so fades and new tiles still land on a map that stands still.
   The camera opens it from a message at the front of the main queue, which runs after MapLibre has
-  handed the move over. The gate is off whenever the camera is not paced. The renderer is a private
-  field of `MapView`, found by its type; if it cannot be reached the map draws as MapLibre asks.
+  handed the move over. The gate is off whenever neither the camera nor a resting map is paced. The
+  renderer is a private field of `MapView`, found by its type; if it cannot be reached the map draws as
+  MapLibre asks.
 - An even gap between pictures (`MapDrawGate.showAtNs`, dial `driveShowMs`): each frame that draws a step
   carries the time it is to be shown (`eglPresentationTimeANDROID`), the first screen refresh one step's
   time and `SHOW_MS` (16.6 ms) or more after the step's display frame, less half a refresh. Shown when they were ready, steps
@@ -4635,6 +4636,16 @@ raw fix. The per-frame loop (the nav ticker) is in `ui/map/VelaMapView.kt`.
   length went from 83 to 97% at 30 steps a second and from 89 to 99% at 60, and the measured power from
   2.34 to 2.06 W (one run of 15 s each). In picture-in-picture 76% of the gaps are right, in a
   pinch 81%, and the browse map is back at 120 Hz within 1.5 s of a drive's end.
+- A drive's map that has left the car and stood still for `REST_NS` (300 ms) steps at the same two rates
+  (`RestingView`, dial `driveRest`), here by how fast the arrow moves on screen: the places of the stop
+  search, the overview, a map panned away and let go. The arrow is written once it has moved `MOVE_PX`
+  (1 px) or turned `TURN_DEG` (1 degree), and at least once a second, and the driven line follows it within
+  `CUT_STEP_M` (40 m) at most. The camera is looked at on every display frame, and whatever moves it brings
+  the full rate back. The screen is not asked for 60 Hz here, so that a map moved in short strokes does
+  not switch it to and fro. Without this a Pixel 8 Pro drew 120 pictures a second at z10.4, where the
+  arrow of a car at 68 km/h moves about a pixel a second. On an emulator that draws 9 a second at most
+  there, a straight road went to 0 to 3 pictures and from 103 to 35% of a core; a turning arrow is
+  written on every step.
 - The ground of a drive (`DriveGround`, dial `driveGround`) is land, parks, woods, water and roads, as on
   Google's drive. The fills that say what land is used for (commercial areas, plazas and parking lots,
   wetland, pitches and tracks, cemeteries, hospital and school grounds) leave the map with the drive's
@@ -12761,6 +12772,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveGate` | 1 | 0, 1 | remote+adb | `MapDrawGate.kt` | the map draws once per step of the followed drive camera (4.7, Nav camera) |
 | `driveGround` | 1 | switch | remote+adb | `DriveGround.kt` | a drive leaves the land-use fills off the map (4.7, Nav camera) |
 | `drivenOfferAlways` | 0 | switch | adb-only | `NavController.kt` | offers to save the route driven after every drive, whether or not it left the planned one |
+| `driveRest` | 1 | switch | remote+adb | `VelaMapView.kt` | 0 draws a drive's map that has left the car and stands still on every display frame (4.7, Nav camera) |
 | `driveScreenHz` | 60 (`MapDrawGate.SCREEN_HZ`) | 0 to 240 | remote+adb | `MapDrawGate.kt` | the refresh rate asked of the screen (`Surface.setFrameRate`) while the followed drive camera is paced; 0 asks nothing (4.7, Nav camera) |
 | `driveShowMs` | 16.6 (`MapDrawGate.SHOW_MS`) | 0 to 100 | remote+adb | `MapDrawGate.kt` | ms over one step's time from a step of the followed drive camera to its picture on the screen; 0 shows it when it is ready (4.7, Nav camera) |
 | `driveSlowPx` | 45 (`DriveFramePacer.SLOW_PX`) | 0 to 200 | remote+adb | `DriveFramePacer.kt` | pixels a second under which the picture moves little |

@@ -20,8 +20,9 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.renderer.MapRenderer
 
 /**
- * One picture per step of the followed drive camera (SPEC 4.7, Frame rate), and of the browsed map
- * under a gesture and its fling ([GesturePace]).
+ * One picture per step of the followed drive camera (SPEC 4.7, Frame rate), of a drive's map that has left
+ * the car and stands still ([RestingView]), and of the browsed map under a gesture and its fling
+ * ([GesturePace]).
  *
  * After every frame that did not place the labels again (it does so every 300 ms), and for 300 ms after
  * every paint change, MapLibre asks itself for another. So a camera that steps 30 times a second is
@@ -65,6 +66,9 @@ internal class MapDrawGate {
     @Volatile private var holdNs = 0L
     private var stepNs = 0L // the drive camera's step
     private var handNs = 0L // a gesture's step, on a map no drive camera moves
+
+    /** A gesture has the map ([holdHand]). */
+    val underHand get() = handNs > 0L
 
     /** Told on the render thread, after each frame that drew a step, how long the frame took in ns. */
     @Volatile var drew: ((Long) -> Unit)? = null
