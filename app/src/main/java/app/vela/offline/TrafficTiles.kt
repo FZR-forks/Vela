@@ -3,6 +3,7 @@ package app.vela.offline
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Process
 import android.util.Log
 import app.vela.core.VelaConfig
 import app.vela.core.config.CalibrationStore
@@ -14,11 +15,13 @@ import app.vela.core.traffic.TrafficIncidents
 import app.vela.core.traffic.TrafficLines
 import app.vela.core.traffic.TrafficMask
 import app.vela.core.traffic.TrafficPicture
+import app.vela.core.util.MvtLines
 import app.vela.core.util.MvtWriter
 import app.vela.core.util.Together
 import app.vela.ui.AppTune
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -53,6 +56,10 @@ object TrafficTiles : Interceptor {
     private const val PICTURE = 512
     private const val TAG = "VelaTraffic"
 
+    /** The priority a tile is made at. One step above Android's background one, which on some versions
+     *  moves a thread to the slow cores. */
+    private const val MAKE_NICE = Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE
+
     private val PATH = Regex("""^/\d+/(\d+)/(\d+)/(\d+)\.pbf$""")
     private val PBF = "application/x-protobuf".toMediaType()
 
@@ -71,6 +78,11 @@ object TrafficTiles : Interceptor {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Made>) = size > MADE_KEPT
     }
     private const val MADE_KEPT = 48
+
+    /** The roads of the map tiles last read. Four tiles of [MAX_ZOOM] are cut from one map tile. */
+    private val ways = object : LinkedHashMap<Key, List<MvtLines.Raw>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, List<MvtLines.Raw>>) = size > (if (LowRamMode.enabled) 2 else 6)
+    }
     private val together = Together<Key>({ AppTune.value("trafficTogetherMs", 400.0).coerceIn(0.0, 2000.0).toLong() }) { z, tiles, beganNs ->
         // A level already on the map near here is being filled in or refreshed, not coming in.
         val there = synchronized(made) {
@@ -109,28 +121,39 @@ object TrafficTiles : Interceptor {
             .build()
     }
 
-    /** The tile, or an [IOException] when a part of it did not come, so MapLibre asks again. */
+    /** A failure MapLibre asks again after, in a second and then less and less often. It takes any other
+     *  [IOException] for final and leaves the tile empty until the map is moved away and back. */
+    private fun again(what: String) = InterruptedIOException("traffic: $what")
+
+    /** The tile, or an [InterruptedIOException] when a part of it did not come ([again]). */
     private fun tile(call: Call, z: Int, x: Int, y: Int): ByteArray {
-        val http = google ?: throw IOException("traffic: not ready")
+        val http = google ?: throw again("not ready")
         val cal = CalibrationStore.latest
         val from = System.nanoTime()
         val pictures = quarters(x, y).map { (a, b) -> cal.trafficLineTile(z + 1, a, b) }
         val parts = Parts(http, (pictures + cal.trafficIncidentTiles(z + 1, quarters(x, y))).map(::request))
-        val raw = roadTile(z, x, y)
+        val ways = ways(z, x, y)
         val roadsIn = System.nanoTime()
         val got = parts.await(call)
         val allIn = System.nanoTime()
-        if (raw == null) throw IOException("traffic: no roads")
-        if (got.take(4).any { it == null }) throw IOException("traffic: no picture")
+        if (ways == null) throw again("no roads")
+        if (got.take(4).any { it == null }) throw again("no picture")
         desk.acquire()
         val start = System.nanoTime()
+        // The map's own threads go first: a tile a little later is not seen, a late picture is.
+        val me = Process.myTid()
+        val priority = runCatching { Process.getThreadPriority(me) }.getOrDefault(Process.THREAD_PRIORITY_DEFAULT)
+        runCatching { Process.setThreadPriority(MAKE_NICE) }
         try {
             if (call.isCanceled()) throw IOException("Canceled")
             val pic = TrafficPicture(2 * PICTURE)
-            val row = IntArray(PICTURE)
-            for (i in 0 until 4) paint(got[i]!!, pic, (i and 1) * PICTURE, (i shr 1) * PICTURE, row)
+            val room = TrafficPicture.PngRoom()
+            for (i in 0 until 4) {
+                val left = (i and 1) * PICTURE; val top = (i shr 1) * PICTURE
+                if (!pic.putPng(got[i]!!, left, top, PICTURE, room)) paint(got[i]!!, pic, left, top)
+            }
             val out = MvtWriter()
-            val list = TrafficLines.roads(raw, z, x, y, minOf(z, ROAD_ZOOM), pic.width)
+            val list = TrafficLines.roads(ways, z, x, y, minOf(z, ROAD_ZOOM), pic.width)
             val mask = pic.mask()
             val above = synchronized(made) {
                 made[Key(z, x, y)] = Made(mask.grown(1), System.nanoTime())
@@ -147,6 +170,7 @@ object TrafficTiles : Interceptor {
             }
             return out.bytes()
         } finally {
+            runCatching { Process.setThreadPriority(priority) }
             desk.release()
         }
     }
@@ -154,11 +178,13 @@ object TrafficTiles : Interceptor {
     /** The four tiles a level down, left to right and top to bottom. */
     private fun quarters(x: Int, y: Int) = List(4) { 2 * x + (it and 1) to 2 * y + (it shr 1) }
 
-    private fun paint(png: ByteArray, to: TrafficPicture, x: Int, y: Int, row: IntArray) {
+    /** A picture [TrafficPicture.putPng] does not read, by way of a bitmap. */
+    private fun paint(png: ByteArray, to: TrafficPicture, x: Int, y: Int) {
         val bmp = BitmapFactory.decodeByteArray(png, 0, png.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888; inScaled = false })
-            ?: throw IOException("traffic: not a picture")
+            ?: throw again("not a picture")
         try {
             if (bmp.width != PICTURE || bmp.height != PICTURE) throw IOException("traffic: a picture ${bmp.width} wide")
+            val row = IntArray(PICTURE)
             for (r in 0 until PICTURE) {
                 bmp.getPixels(row, 0, PICTURE, 0, r, PICTURE, 1)
                 to.put(row, x, y + r, PICTURE)
@@ -177,6 +203,15 @@ object TrafficTiles : Interceptor {
                 fetchDest = "image", fetchMode = "no-cors", fetchSite = "same-origin",
             )
         }.tag(GoogleUsage.Kind::class.java, GoogleUsage.Kind("traffic")).build()
+    }
+
+    private fun ways(z: Int, x: Int, y: Int): List<MvtLines.Raw>? {
+        val up = z - minOf(z, ROAD_ZOOM)
+        val key = Key(z - up, x shr up, y shr up)
+        synchronized(ways) { ways[key] }?.let { return it }
+        val read = TrafficLines.ways(roadTile(z, x, y) ?: return null)
+        synchronized(ways) { ways[key] = read }
+        return read
     }
 
     /** The map's road tile that holds [z]/[x]/[y]: a downloaded region's, else the one the map is

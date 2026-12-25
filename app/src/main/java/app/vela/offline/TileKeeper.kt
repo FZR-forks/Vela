@@ -4,6 +4,8 @@ import android.util.Log
 import app.vela.core.data.LowDataMode
 import app.vela.core.data.LowRamMode
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import okhttp3.Call
@@ -99,12 +101,17 @@ object TileKeeper : Interceptor {
                 if (kept != null && !chain.call().isCanceled()) return reply(req, kept)
                 if (!job.done) stray(job)
                 else if (kept != null && job.waiting.isEmpty()) hold(job.url, kept)
-                throw job.error?.let { IOException(it.message, it) } ?: IOException("Canceled")
+                throw job.error?.let(::failure) ?: IOException("Canceled")
             }
         } finally {
             latches.remove(chain.call())
         }
     }
+
+    /** [e] as one that MapLibre asks again after: a timeout, or else a lost connection. It takes a plain
+     *  [IOException], such as a reset stream or a reply cut short, for final, and the tile stays missing. */
+    private fun failure(e: IOException): IOException =
+        (if (e is InterruptedIOException) InterruptedIOException(e.message) else SocketException(e.message)).apply { initCause(e) }
 
     /** The tile at [url] if it is on its way or held, waiting for it at most [ms]; null otherwise.
      *  For Vela's own readers, which then need no second download of a tile the map is fetching. */

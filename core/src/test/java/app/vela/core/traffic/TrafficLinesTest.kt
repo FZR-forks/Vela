@@ -2,6 +2,10 @@ package app.vela.core.traffic
 
 import app.vela.core.util.MvtLines
 import app.vela.core.util.MvtWriter
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 import kotlin.math.abs
 import kotlin.math.hypot
 import org.junit.Assert.assertArrayEquals
@@ -53,6 +57,58 @@ class TrafficLinesTest {
         assertEquals(TrafficPicture.HEAVY + TrafficPicture.EDGE, TrafficPicture.classify(0xff98413a.toInt()))
         assertEquals(TrafficPicture.JAM, TrafficPicture.classify(jam))
         assertEquals(TrafficPicture.JAM + TrafficPicture.EDGE, TrafficPicture.classify(jamEdge))
+    }
+
+    /** A PNG [n] wide with a color table, its rows filtered in all five ways in turn, its data in two pieces. */
+    private fun png(n: Int, table: IntArray, at: (x: Int, y: Int) -> Int, kind: Int = 3): ByteArray {
+        val raw = ByteArray(n * (n + 1))
+        for (y in 0 until n) {
+            val f = y % 5
+            raw[y * (n + 1)] = f.toByte()
+            for (x in 0 until n) {
+                fun p(dx: Int, dy: Int) = if (x - dx < 0 || y - dy < 0) 0 else at(x - dx, y - dy)
+                val a = p(1, 0); val b = p(0, 1); val c = p(1, 1)
+                val guess = when (f) {
+                    1 -> a
+                    2 -> b
+                    3 -> (a + b) / 2
+                    4 -> { val e = a + b - c; listOf(a, b, c).minBy { abs(e - it) } }
+                    else -> 0
+                }
+                raw[y * (n + 1) + 1 + x] = (at(x, y) - guess).toByte()
+            }
+        }
+        val packed = ByteArray(raw.size + 1000).let { b -> Deflater().run { setInput(raw); finish(); b.copyOf(deflate(b)) } }
+        val out = ByteArrayOutputStream(); val d = DataOutputStream(out)
+        d.writeLong(-0x76afb1b8f2f5e5f6L)
+        fun chunk(name: String, body: ByteArray) {
+            d.writeInt(body.size); d.writeBytes(name); d.write(body)
+            d.writeInt(CRC32().run { update(name.toByteArray()); update(body); value.toInt() })
+        }
+        chunk("IHDR", ByteArrayOutputStream().also { DataOutputStream(it).run { writeInt(n); writeInt(n); write(byteArrayOf(8, kind.toByte(), 0, 0, 0)) } }.toByteArray())
+        chunk("PLTE", ByteArray(table.size * 3) { (table[it / 3] shr (16 - 8 * (it % 3))).toByte() })
+        chunk("tRNS", ByteArray(table.size) { (table[it] ushr 24).toByte() })
+        chunk("IDAT", packed.copyOf(packed.size / 3)); chunk("IDAT", packed.copyOfRange(packed.size / 3, packed.size))
+        chunk("IEND", ByteArray(0))
+        return out.toByteArray()
+    }
+
+    @Test fun `a picture read through its color table is the one read pixel by pixel`() {
+        val table = intArrayOf(0, green, greenEdge, yellow, yellowEdge, red, jam, jamEdge, -1, 0x20a82626, 0x7016e098)
+        val n = 64
+        fun at(x: Int, y: Int) = (x * 7 + y * y * 3 + x * y / 5) % table.size
+        val quick = TrafficPicture(2 * n); val slow = TrafficPicture(2 * n)
+        assertTrue(quick.putPng(png(n, table, ::at), n, n, n))
+        for (y in 0 until n) slow.put(IntArray(n) { table[at(it, y)] }, n, n + y, n)
+        for (y in 0 until 2 * n) for (x in 0 until 2 * n) assertEquals("$x, $y", slow.at(x, y), quick.at(x, y))
+    }
+
+    @Test fun `a picture of another kind, another size or cut short is refused`() {
+        val whole = png(64, intArrayOf(0, green), { x, _ -> x and 1 })
+        assertTrue(!TrafficPicture(64).putPng(png(64, intArrayOf(0, green), { x, _ -> x and 1 }, kind = 0), 0, 0, 64))
+        assertTrue(!TrafficPicture(128).putPng(whole, 0, 0, 128))
+        assertTrue(!TrafficPicture(64).putPng(whole.copyOf(whole.size / 2), 0, 0, 64))
+        assertTrue(!TrafficPicture(64).putPng(ByteArray(0), 0, 0, 64))
     }
 
     @Test fun `signs, white and see-through pixels are no band`() {

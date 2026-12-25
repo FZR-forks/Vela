@@ -31,89 +31,105 @@ object MvtLines {
         }
     }
 
-    /** The lines of [layer] as the tile holds them, for work in the tile's own grid. */
-    fun decodeRaw(raw: ByteArray, layer: String): List<Raw> {
+    /** The lines of [layer] as the tile holds them, for work in the tile's own grid. With [want], only
+     *  the features whose properties it takes: the rest are left out before their geometry is read. */
+    fun decodeRaw(raw: ByteArray, layer: String, want: ((Map<String, String>) -> Boolean)? = null): List<Raw> {
         val b = if (raw.size > 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte())
             GZIPInputStream(ByteArrayInputStream(raw)).use { it.readBytes() } else raw
         val out = ArrayList<Raw>()
         val tile = Pb(b, 0, b.size)
         while (tile.more()) {
-            val (field, wire) = tile.key()
-            if (field == 3 && wire == 2) {
-                val (s, e) = tile.lenRange()
-                readLayer(b, s, e, layer, out)
-            } else tile.skip(wire)
+            val key = tile.key()
+            if (key == LEN(3)) {
+                val n = tile.len()
+                readLayer(b, tile.pos, tile.pos + n, layer, want, out)
+                tile.pos += n
+            } else tile.skip(key and 7)
         }
         return out
     }
 
-    private fun readLayer(b: ByteArray, s: Int, e: Int, want: String, out: MutableList<Raw>) {
+    private fun readLayer(b: ByteArray, s: Int, e: Int, layer: String, want: ((Map<String, String>) -> Boolean)?, out: MutableList<Raw>) {
         var name = ""
-        val features = ArrayList<IntRange>()
+        var features = IntArray(256) // from, to
+        var count = 0
         val keys = ArrayList<String>()
         val values = ArrayList<String?>()
         var extent = 4096
         val p = Pb(b, s, e)
         while (p.more()) {
-            val (field, wire) = p.key()
-            when {
-                field == 1 && wire == 2 -> name = p.string()
-                field == 2 && wire == 2 -> p.lenRange().let { features += it.first until it.second }
-                field == 3 && wire == 2 -> keys += p.string()
-                field == 4 && wire == 2 -> p.lenRange().let { values += readValue(b, it.first, it.second) }
-                field == 5 && wire == 0 -> extent = p.varint().toInt()
-                else -> p.skip(wire)
+            when (val key = p.key()) {
+                // The name comes first in every tile known, so another layer is left at once.
+                LEN(1) -> { name = p.string(); if (name != layer) return }
+                LEN(2) -> {
+                    val n = p.len()
+                    if (2 * count == features.size) features = features.copyOf(count * 4)
+                    features[2 * count] = p.pos; features[2 * count + 1] = p.pos + n
+                    count++; p.pos += n
+                }
+                LEN(3) -> keys += p.string()
+                LEN(4) -> { val n = p.len(); values += readValue(b, p.pos, p.pos + n); p.pos += n }
+                5 shl 3 -> extent = p.varint().toInt()
+                else -> p.skip(key and 7)
             }
         }
-        if (name != want) return
-        for (range in features) {
-            val f = Pb(b, range.first, range.last + 1)
-            var tags = IntArray(0)
+        if (name != layer) return
+        var part = IntArray(64)
+        for (i in 0 until count) {
+            val f = Pb(b, features[2 * i], features[2 * i + 1])
+            var tags = 0; var tagsEnd = 0; var geom = 0; var geomEnd = 0
             var type = 0
-            var geom = IntArray(0)
             while (f.more()) {
-                val (field, wire) = f.key()
-                when {
-                    field == 2 && wire == 2 -> tags = f.packed()
-                    field == 3 && wire == 0 -> type = f.varint().toInt()
-                    field == 4 && wire == 2 -> geom = f.packed()
-                    else -> f.skip(wire)
+                when (val key = f.key()) {
+                    LEN(2) -> { val n = f.len(); tags = f.pos; tagsEnd = f.pos + n; f.pos += n }
+                    3 shl 3 -> type = f.varint().toInt()
+                    LEN(4) -> { val n = f.len(); geom = f.pos; geomEnd = f.pos + n; f.pos += n }
+                    else -> f.skip(key and 7)
                 }
             }
             if (type != 2) continue // lines only
             val props = HashMap<String, String>()
-            var i = 0
-            while (i + 1 < tags.size) {
-                val k = keys.getOrNull(tags[i]); val v = values.getOrNull(tags[i + 1])
+            val t = Pb(b, tags, tagsEnd)
+            while (t.more()) {
+                val k = keys.getOrNull(t.varint().toInt())
+                if (!t.more()) break
+                val v = values.getOrNull(t.varint().toInt())
                 if (k != null && v != null) props[k] = v
-                i += 2
             }
+            if (want != null && !want(props)) continue
             // Geometry commands: MoveTo (1) starts a part, LineTo (2) extends it; zigzag deltas.
-            var cx = 0; var cy = 0; var gi = 0
-            var part = IntArray(16)
+            val g = Pb(b, geom, geomEnd)
+            var cx = 0; var cy = 0
             var n = 0
-            fun close() { if (n >= 4) out += Raw(props, part.copyOf(n), extent); n = 0 }
-            while (gi < geom.size) {
-                val cmd = geom[gi] and 7; val count = geom[gi] ushr 3; gi++
+            while (g.more()) {
+                val word = g.varint().toInt()
+                val cmd = word and 7
                 if (cmd != 1 && cmd != 2) continue
-                var k = 0
-                while (k < count && gi + 1 < geom.size) {
-                    cx += zigzag(geom[gi]); cy += zigzag(geom[gi + 1]); gi += 2
-                    if (cmd == 1) close()
+                var k = word ushr 3
+                while (k > 0 && g.more()) {
+                    val dx = zigzag(g.varint().toInt())
+                    if (!g.more()) break
+                    cx += dx; cy += zigzag(g.varint().toInt())
+                    if (cmd == 1) { if (n >= 4) out += Raw(props, part.copyOf(n), extent); n = 0 }
                     if (n + 2 > part.size) part = part.copyOf(part.size * 2)
                     part[n++] = cx; part[n++] = cy
-                    k++
+                    k--
                 }
             }
-            close()
+            if (n >= 4) out += Raw(props, part.copyOf(n), extent)
         }
     }
+
+    /** The key of field [field] where it holds a length and that many bytes. */
+    @Suppress("FunctionName")
+    private fun LEN(field: Int) = (field shl 3) or 2
 
     /** A value as text: strings as they are, numbers printed (a whole number without ".0"). */
     private fun readValue(b: ByteArray, s: Int, e: Int): String? {
         val p = Pb(b, s, e)
         while (p.more()) {
-            val (field, wire) = p.key()
+            val key = p.key()
+            val field = key ushr 3; val wire = key and 7
             when {
                 field == 1 && wire == 2 -> return p.string()
                 field == 2 && wire == 5 -> return num(java.lang.Float.intBitsToFloat(p.fixed32()).toDouble())
@@ -134,6 +150,7 @@ object MvtLines {
     private class Pb(val b: ByteArray, var pos: Int, val end: Int) {
         fun more() = pos < end
         fun varint(): Long {
+            if (pos < end) { val c = b[pos].toInt(); if (c >= 0) { pos++; return c.toLong() } }
             var r = 0L; var shift = 0
             while (pos < end) {
                 val c = b[pos++].toInt()
@@ -145,21 +162,15 @@ object MvtLines {
         }
         fun fixed32(): Int { var r = 0; for (i in 0 until 4) r = r or ((b[pos + i].toInt() and 0xff) shl (8 * i)); pos += 4; return r }
         fun fixed64(): Long { var r = 0L; for (i in 0 until 8) r = r or ((b[pos + i].toLong() and 0xff) shl (8 * i)); pos += 8; return r }
-        fun key(): Pair<Int, Int> { val k = varint().toInt(); return (k ushr 3) to (k and 7) }
-        fun lenRange(): Pair<Int, Int> { val n = varint().toInt(); val s = pos; pos += n; return s to pos }
-        fun string(): String { val (s, e) = lenRange(); return String(b, s, e - s, Charsets.UTF_8) }
-        fun packed(): IntArray {
-            val (s, e) = lenRange()
-            val p = Pb(b, s, e)
-            val out = ArrayList<Int>()
-            while (p.more()) out += p.varint().toInt()
-            return out.toIntArray()
-        }
+        /** The field's number and, in the last three bits, how it is written. */
+        fun key(): Int = varint().toInt()
+        fun len(): Int = varint().toInt().coerceIn(0, end - pos)
+        fun string(): String { val n = len(); val s = pos; pos += n; return String(b, s, n, Charsets.UTF_8) }
         fun skip(wire: Int) {
             when (wire) {
                 0 -> varint()
                 1 -> pos += 8
-                2 -> lenRange()
+                2 -> { val n = len(); pos += n }
                 5 -> pos += 4
                 else -> pos = end
             }

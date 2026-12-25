@@ -8321,9 +8321,13 @@ whose width the style sets from the zoom alone.
   z+1 is the detail Google shows there. A 512 dp tile costs 5 requests to Google. The pictures drawn
   as they are cost about 10 for that area, and more again at each level to 18.
 - The requests go through the shared client with the browser identity and count as "traffic" (3.6).
-  A missing picture or road tile fails the tile, and MapLibre asks again. Missing incidents do not.
+  A missing picture or road tile fails the tile with an `InterruptedIOException`, and MapLibre asks
+  again after a second, then less and less often. It takes a plain `IOException` for final. Missing
+  incidents do not fail a tile.
 - `core/traffic/TrafficPicture` reads each pixel's level (free, slow, heavy, jam) by its hue and
-  strength. White, gray and the red of a closure sign are no level.
+  strength. White, gray and the red of a closure sign are no level. The pictures are PNGs with a color
+  table, so `putPng` reads the level of each table entry once and unpacks the picture straight into
+  levels, with no bitmap. Any other kind of picture goes by way of a bitmap.
 - `core/traffic/TrafficLines` walks each road in steps of 4 pixels and looks across it for the bands
   beside it, up to 14 pixels for motorways and trunk roads and 10 for the rest, plus 5 m on the ground (1.5 to
   9 pixels), the most the two maps lie apart. A
@@ -8334,9 +8338,12 @@ whose width the style sets from the zoom alone.
 - Motorways and trunk roads are in the tiles from z5, primary from z8, secondary z10, tertiary z12,
   streets z14 and ramps z13. A line runs 6 points past the tile's edge, so two tiles meet without a
   notch.
-- A tile is made in 11 to 39 ms on a desk machine (San Francisco,
-  Sacramento and London, z8 to z15) and weighs 4 to 12 KB.
-  Two to four are made at a time, two on a low-memory phone. It goes stale after `trafficFreshSec`
+- Seven tiles (San Francisco, Sacramento and London, z8 to z15) take 83 ms together on a desk
+  machine, unpacking the pictures included, and weigh 4 to 12 KB each. The match looks only near a
+  band's pixels, and the roads of the last 6 map tiles are kept read (2 on a low-memory phone), since
+  a zoom past z14 asks for the same one again.
+  Two to four are made at a time, two on a low-memory phone, at a priority behind the map's own
+  threads. A tile goes stale after `trafficFreshSec`
   (120 s), and MapLibre asks again.
 - The tiles of one level are handed over together (`core/util/Together`): the first one ready waits
   up to `trafficTogetherMs` (400 ms) for the others being made. A road the level above has no
@@ -8799,6 +8806,9 @@ is the first interceptor in MapLibre's HTTP client and keeps such a download goi
 - Canceling a request ends the wait and not the download. At most 10 downloads run with nobody
   waiting, 3 with Low data mode, 0 with the dial `tileKeeper` at 0. Past that the oldest is
   canceled.
+- A download that fails is handed to MapLibre as an `InterruptedIOException` (a timeout) or a
+  `SocketException` (anything else), which it asks again after. Any other `IOException` is final to it,
+  and the tile stays a hole until the map is moved away and back.
 - A finished tile nobody waited for is held for the next request, once, for 60 s (`HOLD_MS`) and
   up to 8 MB in all, 2 MB on a low-memory phone (`HOLD_BYTES`). A tile that was delivered is in
   MapLibre's own store and is not held. `MemoryPressure` lets go of all of them.

@@ -5,8 +5,8 @@ import app.vela.core.util.MvtWriter
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cosh
-import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Google's traffic colors on the map's own roads. The traffic comes as a picture ([TrafficPicture]);
@@ -58,14 +58,20 @@ object TrafficLines {
      * The roads of tile [z]/[x]/[y] in pixels of a picture [size] wide, from the map's own tile
      * [roadZ]/.. that holds it, joined end to end where one simply goes on into the next.
      */
-    fun roads(raw: ByteArray, z: Int, x: Int, y: Int, roadZ: Int, size: Int): List<Road> {
+    fun roads(raw: ByteArray, z: Int, x: Int, y: Int, roadZ: Int, size: Int): List<Road> = roads(ways(raw), z, x, y, roadZ, size)
+
+    /** The roads of a map tile that can have traffic, as the tile has them. Worth keeping: up to four
+     *  traffic tiles are cut from one map tile. */
+    fun ways(raw: ByteArray): List<MvtLines.Raw> = MvtLines.decodeRaw(raw, "transportation") { it["class"] in RANKS }
+
+    fun roads(ways: List<MvtLines.Raw>, z: Int, x: Int, y: Int, roadZ: Int, size: Int): List<Road> {
         val up = z - roadZ
         val scale = 1 shl up
         val ox = x - ((x shr up) shl up)
         val oy = y - ((y shr up) shl up)
         val pad = size / 32f
         val out = ArrayList<Road>()
-        for (l in MvtLines.decodeRaw(raw, "transportation")) {
+        for (l in ways) {
             val rank = RANKS[l.props["class"]] ?: continue
             val ramp = l.props["ramp"] == "1"
             if (z < FROM[rank] || (ramp && z < RAMPS_FROM)) continue
@@ -142,6 +148,12 @@ object TrafficLines {
         return out
     }
 
+    /** In doubles, as exact as `hypot` for these and many times as fast. */
+    private fun long(dx: Float, dy: Float): Float = sqrt(dx.toDouble() * dx + dy.toDouble() * dy).toFloat()
+
+    /** The nearest whole number, halves up, for [v] over -1024. */
+    private fun near(v: Float): Int = (v.toDouble() + 1024.5).toInt() - 1024
+
     /** Points [STEP] apart along a road, with the direction there. */
     private class Walk(r: Road) {
         val at: FloatArray // distance of each vertex
@@ -150,7 +162,7 @@ object TrafficLines {
         val step: Float
         init {
             at = FloatArray(r.x.size)
-            for (i in 1 until at.size) at[i] = at[i - 1] + hypot(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1])
+            for (i in 1 until at.size) at[i] = at[i - 1] + long(r.x[i] - r.x[i - 1], r.y[i] - r.y[i - 1])
             val len = at.last()
             n = maxOf(2, (len / STEP).roundToInt() + 1)
             step = len / (n - 1)
@@ -168,34 +180,46 @@ object TrafficLines {
         }
     }
 
-    /** The bands across one point of a road: each one's middle, right of the road positive. */
-    private class Bands(max: Int = MAX) {
+    /** The bands across every point of every road, one after the other: each one's middle, right of the
+     *  road positive, its width and its level. Point [k] of a road has those of [from] its first point's
+     *  number plus k to the next one's. */
+    private class Bands(points: Int) {
+        val first = IntArray(points + 1)
+        /** The point lies outside the picture. */
+        val out = BooleanArray(points)
+        var mid = FloatArray(1024); var wide = FloatArray(1024); var level = IntArray(1024)
         var n = 0
-        val mid = FloatArray(max); val wide = FloatArray(max); val level = IntArray(max)
-        fun add(m: Float, w: Float, l: Int) { if (n < MAX) { mid[n] = m; wide[n] = w; level[n] = l; n++ } }
-        companion object { const val MAX = 6 }
-    }
+        private var points = 0
 
-    private val NO_BANDS = Bands(0)
+        fun outside() { out[points] = true; next() }
+        fun next() { first[++points] = n }
 
-    private fun across(p: TrafficPicture, x: Float, y: Float, dx: Float, dy: Float, reach: Int): Bands {
-        val out = Bands()
-        var start = 0; var level = 0
-        fun close(end: Int) {
-            if (level != 0) {
-                val w = end - start
-                if (w <= CROSSING) out.add((start + end - 1) / 2f, w.toFloat(), level)
+        /** Looks across the road at a point of it, [reach] to each side. */
+        fun look(p: TrafficPicture, x: Float, y: Float, dx: Float, dy: Float, reach: Int) {
+            if (n + MAX > mid.size) { mid = mid.copyOf(n * 2); wide = wide.copyOf(n * 2); level = level.copyOf(n * 2) }
+            val most = n + MAX
+            // One pixel past the reach on both sides, so a band the reach cuts still shows its width.
+            val far = reach + 8
+            val w = p.width
+            val code = p.code
+            val x0 = near(x + dy * far); val y0 = near(y - dx * far); val x1 = near(x - dy * far); val y1 = near(y + dx * far)
+            val inside = minOf(x0, x1) > 0 && maxOf(x0, x1) < w - 1 && minOf(y0, y1) > 0 && maxOf(y0, y1) < w - 1
+            var start = 0; var now = 0
+            for (d in -far..far + 1) {
+                val c = when {
+                    d > far -> 0
+                    inside -> code[near(y + dx * d) * w + near(x - dy * d)].toInt()
+                    else -> p.at(near(x - dy * d), near(y + dx * d))
+                }
+                val core = if (c in 1..4) c else 0
+                if (core == now) continue
+                if (now != 0 && d - start <= CROSSING && n < most) {
+                    mid[n] = (start + d - 1) / 2f; wide[n] = (d - start).toFloat(); level[n] = now; n++
+                }
+                now = core; start = d
             }
-            level = 0
         }
-        // One pixel past the reach on both sides, so a band the reach cuts still shows its width.
-        for (d in -reach - 8..reach + 8) {
-            val c = p.at((x - dy * d).roundToInt(), (y + dx * d).roundToInt())
-            val core = if (c in 1..4) c else 0
-            if (core != level) { close(d); level = core; start = d }
-        }
-        close(reach + 9)
-        return out
+        companion object { const val MAX = 6 }
     }
 
     /** Where a tile's row is, meters a pixel. */
@@ -208,84 +232,101 @@ object TrafficLines {
         val size = p.width
         // Google's roads and OpenStreetMap's lie up to about 5 m apart.
         val apart = (5f / metersPerPixel(z, y, size)).coerceIn(1.5f, 9f)
-        val near = Near(roads, size)
         val walks = roads.map { Walk(it) }
         // Most points have no traffic in sight, and one look at the mask tells which.
         fun reach(big: Boolean) = (if (big) 14 else 10) + apart.roundToInt()
         fun sight(big: Boolean) = mask.grown((reach(big) + 8 + TrafficMask.CELL - 1) / TrafficMask.CELL)
-        val wide = sight(true); val narrow = sight(false)
-        val seen = roads.mapIndexed { i, r ->
+        val far = sight(true); val narrow = sight(false)
+        val from = IntArray(roads.size + 1) // each road's first point
+        for (i in roads.indices) from[i + 1] = from[i] + walks[i].n
+        val seen = Bands(from[roads.size])
+        val any = BooleanArray(roads.size)
+        roads.forEachIndexed { i, r ->
             val reach = reach(r.rank <= 1)
             val w = walks[i]
-            val busy = if (r.rank <= 1) wide else narrow
-            Array(w.n) { k ->
-                if (w.x[k] < -STEP || w.y[k] < -STEP || w.x[k] > size + STEP || w.y[k] > size + STEP) null
-                else if (!busy.at(w.x[k], w.y[k])) NO_BANDS
-                else across(p, w.x[k], w.y[k], w.dx[k], w.dy[k], reach)
+            val busy = if (r.rank <= 1) far else narrow
+            val before = seen.n
+            for (k in 0 until w.n) {
+                if (w.x[k] < -STEP || w.y[k] < -STEP || w.x[k] > size + STEP || w.y[k] > size + STEP) { seen.outside(); continue }
+                if (busy.at(w.x[k], w.y[k])) seen.look(p, w.x[k], w.y[k], w.dx[k], w.dy[k], reach)
+                seen.next()
             }
+            any[i] = seen.n > before
         }
-        fun fits(r: Road, b: Bands, i: Int) = b.wide[i] <= WIDE || r.rank <= 1 || r.ramp
+        val near = Near(roads, size)
+        val mids = seen.mid; val wides = seen.wide; val levels = seen.level; val first = seen.first
+        // A band this wide belongs to a big road.
+        fun all(r: Road) = r.rank <= 1 || r.ramp
         // How far to the side the picture draws a carriageway of its own: the usual distance in this
         // tile, for the big roads and for the rest. Its sign is the side the country drives on.
         val shift = FloatArray(2)
         for (g in 0..1) {
-            val all = ArrayList<Float>()
+            var sides = FloatArray(256); var count = 0
             roads.forEachIndexed { i, r ->
-                if (!r.oneWay || (r.rank <= 1) != (g == 0)) return@forEachIndexed
-                seen[i].forEach { b ->
-                    if (b == null) return@forEach
+                if (!any[i] || !r.oneWay || (r.rank <= 1) != (g == 0)) return@forEachIndexed
+                val wide = all(r)
+                for (k in from[i] until from[i + 1]) {
                     var best = Float.NaN
-                    for (k in 0 until b.n) if (fits(r, b, k) && (best.isNaN() || abs(b.mid[k]) < abs(best))) best = b.mid[k]
-                    if (!best.isNaN() && abs(best) <= 12f) all += best
+                    for (b in first[k] until first[k + 1]) if ((wide || wides[b] <= WIDE) && (best.isNaN() || abs(mids[b]) < abs(best))) best = mids[b]
+                    if (!best.isNaN() && abs(best) <= 12f) {
+                        if (count == sides.size) sides = sides.copyOf(count * 2)
+                        sides[count++] = best
+                    }
                 }
             }
-            if (all.size >= 12) { all.sort(); shift[g] = all[all.size / 2] }
+            if (count >= 12) { sides.sort(0, count); shift[g] = sides[count / 2] }
         }
         val out = ArrayList<Piece>()
         roads.forEachIndexed { i, r ->
+            // No band, and no big road's color under the line either.
+            if (!any[i] && (r.rank > 1 || r.ramp)) return@forEachIndexed
             val w = walks[i]
+            val at = from[i]
+            val wide = all(r)
             if (r.oneWay) {
                 val s = shift[if (r.rank <= 1) 0 else 1]
                 val tol = apart + 4f
                 val mid = FloatArray(w.n) { Float.NaN }
                 val lvl = IntArray(w.n)
                 for (k in 0 until w.n) {
-                    val b = seen[i][k] ?: continue
                     var best = -1
-                    for (j in 0 until b.n) if (fits(r, b, j) && (best < 0 || abs(b.mid[j] - s) < abs(b.mid[best] - s))) best = j
-                    if (best < 0 || abs(b.mid[best] - s) > tol) continue
-                    if (near.closer(w.x[k] - w.dy[k] * b.mid[best], w.y[k] + w.dx[k] * b.mid[best], w.dx[k], w.dy[k], i, abs(b.mid[best] - s), shift)) continue
-                    mid[k] = b.mid[best]; lvl[k] = b.level[best]
+                    for (j in first[at + k] until first[at + k + 1]) if ((wide || wides[j] <= WIDE) && (best < 0 || abs(mids[j] - s) < abs(mids[best] - s))) best = j
+                    if (best < 0) continue
+                    val m = mids[best]
+                    if (abs(m - s) > tol) continue
+                    if (near.closer(w.x[k] - w.dy[k] * m, w.y[k] + w.dx[k] * m, w.dx[k], w.dy[k], i, abs(m - s), shift)) continue
+                    mid[k] = m; lvl[k] = levels[best]
                 }
                 val side = if (s > 1.2f) 1 else if (s < -1.2f) -1 else 0
-                emit(r, w, spill(settle(mid, lvl, w.step, under(p, r, w, s)), seen[i]), side, out)
+                emit(r, w, spill(settle(mid, lvl, w.step, under(p, r, w, s)), seen.out, at), side, out)
             } else {
                 val left = FloatArray(w.n) { Float.NaN }; val right = FloatArray(w.n) { Float.NaN }
                 val ll = IntArray(w.n); val rl = IntArray(w.n)
                 for (k in 0 until w.n) {
-                    val b = seen[i][k] ?: continue
+                    val lo = first[at + k]; val hi = first[at + k + 1]
+                    if (lo == hi) continue
                     // The two directions are a pair with the road between them.
                     var a = -1; var c = -1; var off = Float.MAX_VALUE
-                    for (m in 0 until b.n) for (q in m + 1 until b.n) {
-                        val gap = b.mid[q] - b.mid[m]
-                        val o = abs(b.mid[q] + b.mid[m]) / 2
-                        if (gap in 3f..24f && fits(r, b, m) && fits(r, b, q) && o < off) { off = o; a = m; c = q }
+                    for (m in lo until hi) for (q in m + 1 until hi) {
+                        val gap = mids[q] - mids[m]
+                        val o = abs(mids[q] + mids[m]) / 2
+                        if (gap in 3f..24f && (wide || wides[m] <= WIDE && wides[q] <= WIDE) && o < off) { off = o; a = m; c = q }
                     }
-                    fun taken(j: Int) = near.closer(w.x[k] - w.dy[k] * b.mid[j], w.y[k] + w.dx[k] * b.mid[j], w.dx[k], w.dy[k], i, abs(abs(b.mid[j]) - 4f), shift)
+                    fun taken(j: Int) = near.closer(w.x[k] - w.dy[k] * mids[j], w.y[k] + w.dx[k] * mids[j], w.dx[k], w.dy[k], i, abs(abs(mids[j]) - 4f), shift)
                     if (a >= 0 && off <= apart + 1.5f) {
-                        if (!taken(a)) { left[k] = b.mid[a]; ll[k] = b.level[a] }
-                        if (!taken(c)) { right[k] = b.mid[c]; rl[k] = b.level[c] }
+                        if (!taken(a)) { left[k] = mids[a]; ll[k] = levels[a] }
+                        if (!taken(c)) { right[k] = mids[c]; rl[k] = levels[c] }
                         continue
                     }
                     var one = -1
-                    for (j in 0 until b.n) if (fits(r, b, j) && (one < 0 || abs(b.mid[j]) < abs(b.mid[one]))) one = j
-                    if (one < 0 || abs(b.mid[one]) > apart + 6f || taken(one)) continue
-                    val m = b.mid[one]
-                    if (m <= 1.5f) { left[k] = m; ll[k] = b.level[one] }
-                    if (m >= -1.5f) { right[k] = m; rl[k] = b.level[one] }
+                    for (j in lo until hi) if ((wide || wides[j] <= WIDE) && (one < 0 || abs(mids[j]) < abs(mids[one]))) one = j
+                    if (one < 0 || abs(mids[one]) > apart + 6f || taken(one)) continue
+                    val m = mids[one]
+                    if (m <= 1.5f) { left[k] = m; ll[k] = levels[one] }
+                    if (m >= -1.5f) { right[k] = m; rl[k] = levels[one] }
                 }
-                emit(r, w, spill(settle(right, rl, w.step, under(p, r, w, 4f)), seen[i]), 1, out)
-                emit(r, w, spill(settle(left, ll, w.step, under(p, r, w, -4f)), seen[i]), -1, out)
+                emit(r, w, spill(settle(right, rl, w.step, under(p, r, w, 4f)), seen.out, at), 1, out)
+                emit(r, w, spill(settle(left, ll, w.step, under(p, r, w, -4f)), seen.out, at), -1, out)
             }
         }
         return out
@@ -339,22 +380,22 @@ object TrafficLines {
         return out
     }
 
-    /** Runs a line on past the tile's edge, where there is no picture ([seen] is null), with the color
-     *  it leaves the tile with. The map cuts it off there; a line that ends at the edge ends square to
-     *  itself and leaves a notch. */
-    private fun spill(level: IntArray, seen: Array<Bands?>): IntArray {
+    /** Runs a line on past the tile's edge, where there is no picture ([out], from [at] on), with the
+     *  color it leaves the tile with. The map cuts it off there; a line that ends at the edge ends
+     *  square to itself and leaves a notch. */
+    private fun spill(level: IntArray, out: BooleanArray, at: Int): IntArray {
         val n = level.size
-        fun from(edge: Int, out: Int) {
+        fun from(edge: Int, step: Int) {
             // The last points inside look across the edge too and may have found nothing.
             var last = edge
-            while (last in 0 until n && seen[last] != null && level[last] == 0 && abs(last - edge) < SPILL_IN) last -= out
-            if (last !in 0 until n || seen[last] == null || level[last] == 0) return
-            var k = last + out
-            while (k in 0 until n && abs(k - edge) <= SPILL && (seen[k] == null || level[k] == 0)) { level[k] = level[last]; k += out }
+            while (last in 0 until n && !out[at + last] && level[last] == 0 && abs(last - edge) < SPILL_IN) last -= step
+            if (last !in 0 until n || out[at + last] || level[last] == 0) return
+            var k = last + step
+            while (k in 0 until n && abs(k - edge) <= SPILL && (out[at + k] || level[k] == 0)) { level[k] = level[last]; k += step }
         }
         for (k in 1 until n) {
-            if (seen[k] == null && seen[k - 1] != null) from(k - 1, 1)
-            if (seen[k] != null && seen[k - 1] == null) from(k, -1)
+            if (out[at + k] && !out[at + k - 1]) from(k - 1, 1)
+            if (!out[at + k] && out[at + k - 1]) from(k, -1)
         }
         return level
     }
@@ -391,27 +432,46 @@ object TrafficLines {
         return x.toFloatArray() to y.toFloatArray()
     }
 
-    /** Which road a band belongs to where several run side by side. */
-    private class Near(val roads: List<Road>, val size: Int) {
-        private val cells = HashMap<Int, IntArray>()
-        private val count = HashMap<Int, Int>()
-        private fun cell(x: Float, y: Float) = ((x / CELL).toInt() + 8) * 4096 + (y / CELL).toInt() + 8
+    /** Which road a band belongs to where several run side by side. The roads' segments, listed by the
+     *  square of the tile they run through; those past the tile's edge are out of every band's reach. */
+    private class Near(roads: List<Road>, size: Int) {
+        private val side = (size / CELL).toInt() + 5
+        private val head = IntArray(side * side) { -1 }
+        private var next = IntArray(4096); private var seg = IntArray(4096); private var n = 0
+
+        private val rank: IntArray; private val oneWay: BooleanArray; private val road: IntArray
+        private val x0: FloatArray; private val y0: FloatArray; private val sx: FloatArray; private val sy: FloatArray; private val len: FloatArray
+
+        /** A square's row or column; the edge's neighbors on both sides are 0 and up. */
+        private fun cell(v: Float) = (v / CELL).toInt() + 2
 
         init {
+            val total = roads.sumOf { it.x.size - 1 }
+            rank = IntArray(roads.size) { roads[it].rank }; oneWay = BooleanArray(roads.size) { roads[it].oneWay }
+            road = IntArray(total); x0 = FloatArray(total); y0 = FloatArray(total); sx = FloatArray(total); sy = FloatArray(total); len = FloatArray(total)
+            var g = 0
+            val low = -2 * CELL; val high = size + 2 * CELL
             roads.forEachIndexed { i, r ->
                 for (s in 1 until r.x.size) {
-                    val len = hypot(r.x[s] - r.x[s - 1], r.y[s] - r.y[s - 1])
-                    val n = (len / (CELL / 2)).toInt() + 1
-                    var last = Int.MIN_VALUE
-                    for (k in 0..n) {
-                        val c = cell(r.x[s - 1] + (r.x[s] - r.x[s - 1]) * k / n, r.y[s - 1] + (r.y[s] - r.y[s - 1]) * k / n)
-                        if (c == last) continue
-                        last = c
-                        val at = count[c] ?: 0
-                        val a = cells[c].let { if (it == null) IntArray(8) else if (at + 2 > it.size) it.copyOf(it.size * 2) else it }
-                        a[at] = i; a[at + 1] = s
-                        cells[c] = a; count[c] = at + 2
+                    val ax = r.x[s - 1]; val ay = r.y[s - 1]
+                    val dx = r.x[s] - ax; val dy = r.y[s] - ay
+                    road[g] = i; x0[g] = ax; y0[g] = ay; sx[g] = dx; sy[g] = dy
+                    val l = long(dx, dy); len[g] = l
+                    // A segment this short is nobody's neighbor (see closer).
+                    if (l >= 0.5f && maxOf(ax, r.x[s]) >= low && minOf(ax, r.x[s]) <= high && maxOf(ay, r.y[s]) >= low && minOf(ay, r.y[s]) <= high) {
+                        val steps = (l / (CELL / 2)).toInt() + 1
+                        var last = -1
+                        for (k in 0..steps) {
+                            val cx = cell(ax + dx * k / steps); val cy = cell(ay + dy * k / steps)
+                            if (cx !in 0 until side || cy !in 0 until side) continue
+                            val c = cx * side + cy
+                            if (c == last) continue
+                            last = c
+                            if (n == next.size) { next = next.copyOf(n * 2); seg = seg.copyOf(n * 2) }
+                            seg[n] = g; next[n] = head[c]; head[c] = n++
+                        }
                     }
+                    g++
                 }
             }
         }
@@ -420,25 +480,22 @@ object TrafficLines {
          *  [own], which it fits to within [cost]. */
         fun closer(x: Float, y: Float, dx: Float, dy: Float, own: Int, cost: Float, shift: FloatArray): Boolean {
             if (cost < 1.5f) return false
-            val cx = (x / CELL).toInt() + 8; val cy = (y / CELL).toInt() + 8
-            for (a in cx - 1..cx + 1) for (b in cy - 1..cy + 1) {
-                val c = a * 4096 + b
-                val list = cells[c] ?: continue
-                for (k in 0 until count.getValue(c) step 2) {
-                    val i = list[k]
-                    if (i == own) continue
-                    val r = roads[i]
-                    if (r.rank > roads[own].rank + 1) continue
-                    val s = list[k + 1]
-                    val sx = r.x[s] - r.x[s - 1]; val sy = r.y[s] - r.y[s - 1]
-                    val len = hypot(sx, sy)
-                    if (len < 0.5f) continue
-                    if (abs(sx * dx + sy * dy) / len < 0.9f) continue
-                    val t = ((x - r.x[s - 1]) * sx + (y - r.y[s - 1]) * sy) / (len * len)
+            val cx = cell(x); val cy = cell(y)
+            val most = rank[own] + 1
+            for (a in maxOf(0, cx - 1)..minOf(side - 1, cx + 1)) for (b in maxOf(0, cy - 1)..minOf(side - 1, cy + 1)) {
+                var k = head[a * side + b]
+                while (k >= 0) {
+                    val g = seg[k]
+                    k = next[k]
+                    val i = road[g]
+                    if (i == own || rank[i] > most) continue
+                    val l = len[g]; val sx = sx[g]; val sy = sy[g]
+                    if (abs(sx * dx + sy * dy) / l < 0.9f) continue
+                    val t = ((x - x0[g]) * sx + (y - y0[g]) * sy) / (l * l)
                     if (t < 0f || t > 1f) continue
                     // Right of that road positive, as a band's middle is.
-                    val d = ((y - r.y[s - 1]) * sx - (x - r.x[s - 1]) * sy) / len
-                    val fit = if (r.oneWay) abs(d - shift[if (r.rank <= 1) 0 else 1]) else abs(abs(d) - 4f)
+                    val d = ((y - y0[g]) * sx - (x - x0[g]) * sy) / l
+                    val fit = if (oneWay[i]) abs(d - shift[if (rank[i] <= 1) 0 else 1]) else abs(abs(d) - 4f)
                     if (fit + 1f < cost) return true
                 }
             }
@@ -454,7 +511,7 @@ object TrafficLines {
         var seen = 0; var all = 0
         for (i in 1 until q.x.size) {
             val dx = q.x[i] - q.x[i - 1]; val dy = q.y[i] - q.y[i - 1]
-            val n = (hypot(dx, dy) / 16f).toInt() + 1
+            val n = (long(dx, dy) / 16f).toInt() + 1
             for (k in 0 until n) {
                 val f = (k + 0.5f) / n
                 val x = q.x[i - 1] + dx * f; val y = q.y[i - 1] + dy * f

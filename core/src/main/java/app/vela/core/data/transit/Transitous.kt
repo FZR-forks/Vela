@@ -733,6 +733,7 @@ object Transitous {
         radiusM: Double = PAIR_MERGE_M,
         nameMatch: Boolean = app.vela.core.data.OpenServiceDials.stationNameMatch(),
         osm: OsmStations.View? = OsmStations.around(stops),
+        sweepFrom: Int = SWEEP_FROM,
     ): List<Pair<List<MapStop>, OsmStations.Complex?>> {
         val use = if (stops.any { it.modes.isNotEmpty() }) stops.filter { it.modes.isNotEmpty() } else stops
         val n = use.size
@@ -783,9 +784,29 @@ object Transitous {
         fun d2(i: Int, j: Int): Double { val dx = xs[i] - xs[j]; val dy = ys[i] - ys[j]; return dx * dx + dy * dy }
         fun acrossFeeds(i: Int, j: Int) = feeds[i] != null && feeds[j] != null && feeds[i] != feeds[j]
         fun joinWithin(members: List<Int>, meters: Double, across: Boolean = false, oneFeedCrosses: Boolean = false, sameSpot: Boolean = false) {
-            for (a in members.indices) for (b in a + 1 until members.size) {
-                val i = members[a]; val j = members[b]
+            fun pair(i: Int, j: Int) {
                 if ((!across || acrossFeeds(i, j)) && d2(i, j) < meters * meters) join(i, j, oneFeedCrosses && feeds[i] != null && feeds[i] == feeds[j], sameSpot = sameSpot)
+            }
+            if (members.size < sweepFrom) {
+                for (a in members.indices) for (b in a + 1 until members.size) pair(members[a], members[b])
+                return
+            }
+            // A city's reply holds thousands of stops. In order of x, each looks only at the ones within
+            // reach along x. The pairs still come in the order of the plain walk above: a link made
+            // earlier decides whether a later one may be.
+            val byX = members.indices.sortedBy { xs[members[it]] }.toIntArray()
+            val at = IntArray(byX.size).also { for (k in byX.indices) it[byX[k]] = k }
+            var near = IntArray(64)
+            for (a in members.indices) {
+                val x = xs[members[a]]
+                var count = 0
+                fun look(b: Int) { if (b > a) { if (count == near.size) near = near.copyOf(count * 2); near[count++] = b } }
+                var k = at[a] - 1
+                while (k >= 0 && x - xs[members[byX[k]]] < meters) look(byX[k--])
+                k = at[a] + 1
+                while (k < byX.size && xs[members[byX[k]]] - x < meters) look(byX[k++])
+                near.sort(0, count)
+                for (o in 0 until count) pair(members[a], members[near[o]])
             }
         }
         val firstOfParent = HashMap<String, Int>()
@@ -862,6 +883,28 @@ object Transitous {
         }
     }
 
+    /** From this many stops on, the ones near each other are found by a sweep ([grouped]). */
+    private const val SWEEP_FROM = 24
+
+    /** What a stop's name comes out as, kept: the names of a city are cleaned up with a dozen patterns
+     *  each, and every new view asks for thousands of them again. Emptied when it is full. */
+    private class ByName<V : Any>(private val work: (String) -> V) {
+        private val known = java.util.concurrent.ConcurrentHashMap<String, V>()
+        fun of(name: String): V {
+            known[name]?.let { return it }
+            val made = work(name)
+            if (known.size >= NAMES_KEPT) known.clear()
+            known[name] = made
+            return made
+        }
+    }
+
+    private const val NAMES_KEPT = 8192
+    private val stopKeys = ByName(::stopKeyOf)
+    private val stationKeys = ByName(::stationKeyOf)
+    private val stationLabels = ByName(::stationLabelOf)
+    private val nameWords = ByName(::looseWordsOf)
+
     /** A stop where only long-distance, high-speed or night trains call, and perhaps coaches or
      *  buses: Amtrak, VIA Rail, SNCF's international stops. */
     internal fun intercityOnly(stop: MapStop): Boolean =
@@ -930,7 +973,9 @@ object Transitous {
      * "Liverpool Street Underground Station" is {liverpool, st}, "Shepherd's Bush (Central)
      * Underground Station" is {shepherds, bush}, "Bond Street (Elizabeth line)" is {bond, st}.
      */
-    internal fun looseWords(name: String): Set<String> {
+    internal fun looseWords(name: String): Set<String> = nameWords.of(name)
+
+    private fun looseWordsOf(name: String): Set<String> {
         val s = java.text.Normalizer.normalize(spelledOut(name), java.text.Normalizer.Form.NFKD).replace(MARKS, "").lowercase()
             .replace(GARE_OF, "").replace(ELISION, "").replace(APOSTROPHES, "").replace(PLATFORM_SUFFIX, "").replace(ORDINAL, "$1")
         val tokens = LOOSE_TOKEN.findAll(s).map { it.value }.filter { it !in LOOSE_DROP }.toMutableList()
@@ -945,7 +990,9 @@ object Transitous {
 
     /** A station's name as its icon shows it: "King Station - Northbound Platform" is "King
      *  Station", "Union Square/Market St Station Southbound" is "Union Square/Market St Station". */
-    internal fun stationLabel(name: String): String =
+    internal fun stationLabel(name: String): String = stationLabels.of(name)
+
+    private fun stationLabelOf(name: String): String =
         name.replace(PLATFORM_SUFFIX, "").replace(TRAILING_DIRECTION, "").trim().ifEmpty { name }
 
     /** Two spellings of one name made one before any key: Taiwan's two forms of the first
@@ -1024,7 +1071,9 @@ object Transitous {
      * Street (Elizabeth line)" keeps "elizabeth". Keys match whole, never by prefix: "Shepherd's
      * Bush" and "Shepherd's Bush Market" are two stations.
      */
-    fun stationKey(name: String): String {
+    fun stationKey(name: String): String = stationKeys.of(name)
+
+    private fun stationKeyOf(name: String): String {
         var s = spelledOut(name.replace(APOSTROPHES, "")).replace(PLATFORM_SUFFIX, "").trim()
         TRAILING_PAREN.find(s)?.let { m ->
             val inner = m.groupValues[1].lowercase().split(WORD_SPLIT).filter { it.isNotEmpty() }
@@ -1081,7 +1130,9 @@ object Transitous {
      *  compass abbreviations, and the ORDER of the two cross streets all stop mattering, so
      *  "E 42nd St & Madison Ave" and "MADISON AV/E 42 ST" are one corner. Direction suffixes
      *  ("NB", "SB") are kept, so a directional pair with distinct names stays two stops. */
-    fun stopKey(name: String): String {
+    fun stopKey(name: String): String = stopKeys.of(name)
+
+    private fun stopKeyOf(name: String): String {
         var s = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKD).replace(MARKS, "").lowercase()
         s = s.replace(JOINERS, "/")
         s = s.replace(ORDINAL, "$1")
