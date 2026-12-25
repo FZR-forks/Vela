@@ -1009,8 +1009,9 @@ down to zero at the stop with the trip's own reckoning; a route without them is 
 the maneuvers' own legs and traffic ratio the way the trip's is. Past the last stop, or when the
 next stop has no mark on the route, the bar shows the whole trip again.
 
-- A stop added during the drive goes last among the stops still ahead. The stops editor, which
-  is open during a drive, drags it into place. Stops are added on the phone; the car screen has
+- A stop added during the drive goes where the road reaches it: before the first stop still ahead
+  that lies past it (`StopOrder.slot`), else last. The stops editor, which is open during a drive,
+  drags it anywhere else. Stops are added on the phone; the car screen has
   no way to add one.
 - Every reroute and recheck routes through the stops still ahead. A reroute through stops is
   pinned to the way the car is going and weighs turning round the way any reroute does, up to
@@ -1040,7 +1041,7 @@ cancels a reroute in flight. Otherwise it is asked as a reroute is: pinned to th
 going, with its track, inside the reroute's deadline, and a first turn already out of reach is
 shown unsaid and asked again past it. Asked as a plan, the route could start back the way the
 car came. If the fetch fails the list is kept, and
-the next reroute or recheck routes through it. The controls (search along the route, the stops
+the next reroute or recheck routes through it. The controls (the stop search, the stops
 editor, "Remove next", tapping a place) are in [chapter 11](11-drive-chrome.md). How the replan
 is routed is in [chapter 5](05-routing.md).
 

@@ -31,7 +31,7 @@ when it reroutes, is [chapter 4](04-navigation.md).
 ## How it is decided
 
 Every rule and constant is in [SPEC 4.7](../../SPEC.md#47-the-puck-and-the-camera) to
-[SPEC 4.11](../../SPEC.md#411-tap-to-stop-during-a-drive) (the map),
+[SPEC 4.11](../../SPEC.md#411-adding-a-stop-during-a-drive) (the map),
 [SPEC 6.3](../../SPEC.md#63-layer-rules) (turn arrows, route shields and road names in a
 drive), [SPEC 6.4](../../SPEC.md#64-the-building-overlay-gate) (the building check) and
 [SPEC 10.2](../../SPEC.md#102-chrome) (the chrome).
@@ -164,8 +164,7 @@ The right edge has 56 dp buttons for the route overview, mute and search along t
 bar's colors, or the wallpaper palette when it is really in use (`wallpaperColorsInUse()`). With
 Pause out of the bar, mute and pause share one button (`NavHoldControls`): a tap slides the three
 voice choices out for 6 seconds, a second tap pauses, and a long press steps the voice. Search
-opens a page with a search
-field, category tiles led by fuel and charging, and recent searches.
+opens the stop search, below.
 
 The compass shows for the whole drive, and a tap switches between heading-up and north-up.
 "Keep north up" (Settings > Map) holds every drive north-up and flat, so the compass has nothing
@@ -653,11 +652,10 @@ the gates it drew 59 fps and held about 93% of a core. A new per-frame write in 
 the same gate.
 
 A map nobody can see draws nothing either: under the turn wake's glance screen, under a Settings
-page and under a page that fills the screen (the search page, search along the route in
-portrait, the photo viewer, the reviews page, a transit line's stops, Street View at full screen),
+page and under a page that fills the screen (the search page, the photo viewer, the reviews page, a transit line's stops, Street View at full screen),
 the map is capped at one frame a second and the loops write nothing to it. With the screen off
-the map's timer loops wait too. On a Pixel 4a in a simulated drive, the map under search along
-the route went from 39 to 60 frames a second to 1. The arrow keeps moving underneath, so the
+the map's timer loops wait too. On a Pixel 4a in a simulated drive, the map under such a page
+went from 39 to 60 frames a second to 1. The arrow keeps moving underneath, so the
 frame the map shows again lands on where the drive is. The cap comes off before that frame is drawn: MapLibre sleeps out a capped frame
 after drawing it, and a capped first frame would hold the next one for up to a second.
 
@@ -756,7 +754,27 @@ number to read at speed.
 
 The step list's first row is the stops row. With no stops it reads "Edit route" and opens the
 stops editor. With stops it lists them and offers "Remove next", which asks first. The editor's
-Add stop opens search along the route. Each edit replans once ([chapter 4](04-navigation.md)).
+Add stop opens the stop search. Each edit replans once ([chapter 4](04-navigation.md)).
+
+The stop search (`StopFinderSheet`) is the search button's. It takes the bar's place, at most 42% of
+a portrait screen, and the map stays in view above it. In landscape it is the left column under the
+turn card. It starts with a search field, category tiles led by fuel and charging, and recent
+searches, while the camera still follows the car. That first step is at most 34% high, so the arrow
+stays above it, and it stands on the keyboard while you type.
+
+A search then turns the map to the places: flat, north-up, the car and the ten nearest places in
+view, each a bubble with the minutes it adds. The places show as soon as the search answers. The
+minutes come from the open router ([chapter 6](06-search.md)) a moment later and put the list
+least detour first, the places closed now last. A slow router costs the minutes and never the
+places.
+
+Tapping a row or a pin looks at that place and changes nothing about the drive. A row glides the map
+to it, with 1.5 km of the route on either side; a pin you can see leaves the map as it is. Its card
+has the minutes, the arrival with the stop, the hours and Add stop (Remove stop when it is one
+already), and two arrows or a swipe go through the others. After 350 ms on a place one route through it is fetched, with traffic, and compared with
+the drive's live remaining time. That figure replaces the open router's, which knows no traffic,
+and the route is drawn under the drive's own, so the way off and back on shows. Add stop puts the
+place where the road reaches it. Adding, the X and Back give the camera back to the car.
 
 "Tap places while driving (experiment)" (Settings > Navigation, off by default) widens the
 drive's place icons from fuel to fuel and food, the best two per block of about 100 m

@@ -556,6 +556,12 @@ private const val TRANSIT_RAIL = "#7B8FA6"   // heavy rail: muted steel blue (ma
 private const val TRANSIT_SUBWAY = "#12B5A5" // subway fallback when a feed omits line colors
 private const val TRANSIT_TRAM = "#D93025"   // tram fallback when a feed omits line colors (Google Maps transit red)
 
+/** The stop search's view ([StopFrame]): how long its sheet may take to come to rest, looked at
+ *  every [STOP_SHEET_SETTLE_MS], and the closest zoom a place just ahead is framed at. */
+private const val STOP_SHEET_SETTLE_STEPS = 12
+private const val STOP_SHEET_SETTLE_MS = 50L
+private const val STOP_FRAME_MAX_ZOOM = 15.5
+
 /** A tappable search-result pin on the map. [prominence] (0 = unknown/low) drives the ambient dot's
  *  size + keep-distance so anchor stores read bigger and show from farther, Google-style. */
 data class MapMarker(
@@ -565,7 +571,19 @@ data class MapMarker(
     val areaZoom: Double? = null,
     /** Google's language-independent type (`Place.placeType`), which picks the icon first. */
     val placeType: String? = null,
+    /** A place found for a stop during a drive: the time it adds, in its bubble. */
+    val stopLabel: String? = null,
+    /** The found place being looked at: drawn blue and placed before the others. */
+    val picked: Boolean = false,
 )
+
+/** What the map frames for the stop search ([StopFinder]): [points], at once ([cut]) or in a glide.
+ *  With [only], nothing moves when that place is already in the clear part of the map. A new [tick]
+ *  is a new request. */
+class StopFrame(val tick: Int, val points: List<LatLng>, val only: LatLng? = null, val cut: Boolean = false) {
+    override fun equals(other: Any?): Boolean = other is StopFrame && other.tick == tick
+    override fun hashCode(): Int = tick
+}
 
 /** What the results fit keys on: the [lead] markers it frames, without their fuel prices. Prices
  *  (UK, SPEC 5.8) and the later pages of a search land after the results are up and must not
@@ -981,6 +999,7 @@ fun VelaMapView(
     topographyOn: Boolean = false, // terrain-relief hillshade; OFF by default (Google-style)
     previewTarget: LatLng?,
     navOverviewTick: Int = 0, // bumped by the in-nav Overview button — fly the camera out to the whole route
+    stopFrame: StopFrame? = null, // the stop search's view (StopFinder); null while none is open
     navRecenterTick: Int = 0, // bumped by the nav Re-center button — drop the pinch zoom/tilt overrides back to auto
     // Reports whether a manual pinch/shove override is active during nav (true on set, false on
     // clear) so the screen can show Re-center for a zoomed-but-still-following camera (issue #238).
@@ -3640,6 +3659,51 @@ fun VelaMapView(
             val st = styleRef
             if (st != null && st === hiddenOn && st.isFullyLoaded) hiddenForOverview.forEach { id ->
                 runCatching { st.getLayer(id)?.setProperties(PropertyFactory.visibility(Property.VISIBLE)) }
+            }
+        }
+    }
+
+    // THE STOP SEARCH'S VIEW (StopFinder, SPEC 4.11): the found places and the road to them, flat and
+    // north-up, between the turn card and the search's own sheet. The view model marked the camera
+    // detached, so the follow is out of the way, and Re-center or closing the search gives it back.
+    // A turned phone is a different clear part, so it frames again.
+    val stopFrameTurn = androidx.compose.ui.platform.LocalConfiguration.current.orientation
+    LaunchedEffect(stopFrame, mapRef != null, stopFrameTurn) {
+        val f = stopFrame ?: return@LaunchedEffect
+        val map = mapRef ?: return@LaunchedEffect
+        if (!navMode || f.points.isEmpty()) return@LaunchedEffect
+        overviewLive[0] = false
+        // The sheet slides in and grows with its rows: frame against where it comes to rest.
+        var top = -1
+        for (i in 0 until STOP_SHEET_SETTLE_STEPS) {
+            val now = StopFinderEdge.topPx.intValue
+            if (now > 0 && now == top) break
+            top = now
+            kotlinx.coroutines.delay(STOP_SHEET_SETTLE_MS)
+        }
+        val dens = context.resources.displayMetrics.density
+        val w = map.width.toInt()
+        val h = map.height.toInt()
+        val pad = StopFinderEdge.padding(w, h, leftInsetHolder.value, NavChromeEdges.bannerBottomPx, StopFinderEdge.topPx.intValue, dens)
+        f.only?.let { at ->
+            val p = map.projection.toScreenLocation(MLLatLng(at.lat, at.lng))
+            if (p.x >= pad[0] && p.x <= w - pad[2] && p.y >= pad[1] && p.y <= h - pad[3]) return@LaunchedEffect
+        }
+        val b = MLLatLngBounds.Builder()
+        f.points.forEach { b.include(MLLatLng(it.lat, it.lng)) }
+        runCatching {
+            // The puck-low top padding would skew a bounds fit; the follow puts it back itself.
+            map.moveCamera(CameraUpdateFactory.paddingTo(0.0, 0.0, 0.0, 0.0))
+            val fit = map.getCameraForLatLngBounds(b.build(), pad, 0.0, 0.0) ?: return@runCatching
+            val cam = org.maplibre.android.camera.CameraPosition.Builder(fit).zoom(minOf(fit.zoom, STOP_FRAME_MAX_ZOOM)).bearing(0.0).tilt(0.0).build()
+            // From the follow this crosses many zoom levels, each with its own tiles: it cuts, as
+            // the overview does. From one place to the next it glides.
+            if (f.cut) {
+                map.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
+                cutReveal()
+            } else {
+                flightDepth[0]++
+                map.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 500, flightCb())
             }
         }
     }
@@ -12264,12 +12328,15 @@ private fun applyData(
                 // sort key places first = wins the slot). Rated food places get the rating
                 // bubble, everything else the red category pin; bitmaps are generated on demand
                 // per style (they're theme-dependent), see PoiIcons.ensureResultIcon.
-                val iconKey = PoiIcons.resultIconKey(m.name, m.category, m.rating, m.fuelPrice, m.placeType)
-                PoiIcons.ensureResultIcon(context, style, iconKey, dark, PoiIcons.resultBubbleLabel(m.name, m.category, m.rating, m.fuelPrice, m.placeType))
+                val iconKey = if (m.stopLabel != null) {
+                    PoiIcons.ensureStopBubble(context, style, m.name, m.category, m.placeType, m.stopLabel, m.picked, dark)
+                } else PoiIcons.resultIconKey(m.name, m.category, m.rating, m.fuelPrice, m.placeType).also {
+                    PoiIcons.ensureResultIcon(context, style, it, dark, PoiIcons.resultBubbleLabel(m.name, m.category, m.rating, m.fuelPrice, m.placeType))
+                }
                 Feature.fromGeometry(Point.fromLngLat(m.location.lng, m.location.lat)).apply {
                     addStringProperty("name", m.name)
                     addStringProperty("icon", iconKey)
-                    addNumberProperty("rank", i)
+                    addNumberProperty("rank", if (m.picked) -1 else i)
                     addNumberProperty(MARKER_INDEX_PROP, i)
                 }
             },
