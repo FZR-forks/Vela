@@ -6592,6 +6592,14 @@ when the feature ids match. Two requests at most.
   runs over a 2.5 km window around the user. It leads the list for a kind of place or a chain and
   follows Google's pages for a name (below). Not when Google answers with an area or an address
   (3.2, Other locations of a business), which is shown alone, nor for a search over a named town.
+- The first page is shown as soon as it is in (`search(early = ...)`, dial `earlySearch`): the later
+  pages only add rows after it, so the list opens and the map frames its leading results while they
+  load. Not for an address, "Search this area", a "Navigate to", the opening-soon rule, or a name
+  still to be looked for around the user, where the answer can be another list. A place opened from
+  the first page stays open when the rest lands.
+- A search with other words than the last one's empties the list and closes the open place when it
+  starts (`searchedFor`), so no old row stands under the new words. The same words again (this area,
+  the Open now chip) keep the rows until the answer.
 - `SearchPb.build` stretches the template's window to the viewport span, floored at `MIN_SPAN_M`
   (1 km) and capped at 500 km.
 - Ranking uses `rankFrom`: the user's location within about 50 km of the viewport, else the
@@ -12682,6 +12690,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `driveZoomFast` | 15.45 (`ZOOM_FAST`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's fast-road zoom; read every frame |
 | `driveZoomTurn` | 16.4 (`ZOOM_TURN`) | 13 to 19 | remote+adb | `DriveCamera.kt` | the drive camera's zoom near the next turn; read every frame |
 | `earlyRoute` | 1 | switch | remote+adb | `DirectionsDials.kt` | a planned route's line and time are shown as Google's answer lands, before its turns are put together (4.1, The early route); 0 waits for the turns |
+| `earlySearch` | 1 | switch | remote+adb | `SearchKind.kt` | a search shows its first page while the pages after it are fetched (5.6); 0 waits for all of them |
 | `exitEarly` | 1 | switch | remote+adb | `VoiceDials.kt` | a drive's two-mile line before a freeway exit at the end of a long stretch (4.6, Guidance); 0 turns it off |
 | `exitEarlyM` | 3200 (`EXIT_EARLY_M`) | 1600 to 5000 | remote+adb | `VoiceDials.kt` | meters before the exit the two-mile line is said |
 | `exitEarlyMps` | 22.2 (`EXIT_EARLY_MPS`) | 0 to 40 | remote+adb | `VoiceDials.kt` | the slowest the car may be going, in m/s, for the two-mile line |

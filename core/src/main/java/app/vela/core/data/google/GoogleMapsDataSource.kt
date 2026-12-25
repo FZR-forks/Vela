@@ -255,11 +255,11 @@ class GoogleMapsDataSource @Inject constructor(
         SearchResult(query, (ranked + nearby).distinctBy { it.id })
     }
 
-    override suspend fun search(query: String, near: LatLng?, spanMeters: Double?, rankFrom: LatLng?, lang: String?): SearchResult = io {
+    override suspend fun search(query: String, near: LatLng?, spanMeters: Double?, rankFrom: LatLng?, lang: String?, early: ((SearchResult) -> Unit)?): SearchResult = io {
         if (app.vela.core.data.NoGoogle.enabled) return@io searchOpen(query, near, rankFrom)
         SearchRefusal.check()
         session.ensure()
-        searchGoogle(query, near, spanMeters, rankFrom, lang, town = null)
+        searchGoogle(query, near, spanMeters, rankFrom, lang, town = null, early)
     }
 
     /** A town a search runs over: what is wanted in it ("pizza" of "pizza near sacramento") and
@@ -292,7 +292,7 @@ class GoogleMapsDataSource @Inject constructor(
     }
 
     /** [search] with Google on. [town] set: the search runs over that town (a trailing town). */
-    private suspend fun searchGoogle(query: String, near: LatLng?, spanMeters: Double?, rankFrom: LatLng?, lang: String?, town: Town?): SearchResult {
+    private suspend fun searchGoogle(query: String, near: LatLng?, spanMeters: Double?, rankFrom: LatLng?, lang: String?, town: Town?, early: ((SearchResult) -> Unit)?): SearchResult {
         // Results are viewport-driven, so a location is required; callers
         // normally pass the user's location, with a fallback for the rare null.
         val cal = calibration.current()
@@ -339,7 +339,7 @@ class GoogleMapsDataSource @Inject constructor(
         // after a single place Google picked, which is its own reading of the words.
         if (there == null && named == null && !focused && app.vela.core.search.TrailingTown.on(cal)) {
             trailingTown(query, pageOne.second, near, spanMeters, rankFrom, cal, lang)?.let {
-                return searchGoogle(query, near, spanMeters, rankFrom, lang, it)
+                return searchGoogle(query, near, spanMeters, rankFrom, lang, it, early)
             }
         }
         val (nearby, first) = pageOne.let { (n, f) ->
@@ -368,6 +368,11 @@ class GoogleMapsDataSource @Inject constructor(
         // template without a !7i token skips pagination rather than guessing.
         val pageSize = SearchPb.pageSize(cal.searchPb)
         val more = if (pageSize != null && first.size >= pageSize - 2) {
+            // The pages to come only add rows at the end, so what is here is shown now.
+            if (early != null && !focused && app.vela.core.search.SearchKind.early(cal)) {
+                val start = CategoryFilter.applyIfEnabled(jsTransforms.refineSearch((if (byName) first else nearby + first).distinctBy(::placeKey)))
+                early(SearchResult(query, start, nameOrder = byName))
+            }
             kotlinx.coroutines.coroutineScope {
                 val p2 = async { runCatching { page(pageSize) }.getOrDefault(emptyList()) }
                 val p3 = async { runCatching { page(pageSize * 2) }.getOrDefault(emptyList()) }

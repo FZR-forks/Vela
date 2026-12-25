@@ -658,6 +658,8 @@ All of this has been seen on an emulator with software graphics and in unit test
   start after an update from the in-app updater.
 - The kept manifests (`Manifests`, SPEC 7): a region built after the copy was kept is offered
   within the hour.
+- The first page of a search (SPEC 5.6, dial `earlySearch`): one camera move, no row jumping, and a
+  place opened from the first page still open when the rest is in.
 
 #### Trips with stops
 

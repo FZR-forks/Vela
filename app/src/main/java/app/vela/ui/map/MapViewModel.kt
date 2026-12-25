@@ -2558,22 +2558,30 @@ class MapViewModel @Inject constructor(
         return home.filter(::starts).take(3)
     }
 
+    private fun carriesName(p: Place, query: String): Boolean = app.vela.core.util.PlaceNames.match(p.name, query).let {
+        it == app.vela.core.util.PlaceNames.Match.EXACT || it == app.vela.core.util.PlaceNames.Match.VARIANT
+    }
+
+    /** Where [homeNameHits] would look for [q]: around the user, or null when it has no need to. */
+    private fun homeNameAsked(q: String, near: LatLng?, far: List<Place>): LatLng? {
+        val me = plausibleBias(_state.value.myLocation) ?: return null
+        if (near == null || me.distanceTo(near) < 50_000.0) return null
+        val query = q.trim()
+        if (query.length < 4 || app.vela.core.data.OfflineAddressStore.looksLikeAddress(query)) return null
+        // The whole catalog: a chip switched off the rows is still a category when typed.
+        if (app.vela.ui.QuickCategories.isChipQuery(query) || app.vela.core.search.SearchKind.isKindQuery(query)) return null
+        // The Open now default's wording is only ever a kind of place's (#1027).
+        if (_state.value.openNowAuto?.let { openNowAsked(it) == query } == true) return null
+        return me.takeIf { far.none { carriesName(it, query) } }
+    }
+
     /** Places near the user whose name matches [q] (exact or generic-word variant), when the search
      *  window [near] is far from the user and none of [far] already matches. Empty otherwise, so
      *  it costs one extra request only in that case. */
     private suspend fun homeNameHits(q: String, near: LatLng?, far: List<Place>): List<Place> {
-        val me = plausibleBias(_state.value.myLocation) ?: return emptyList()
-        if (near == null || me.distanceTo(near) < 50_000.0) return emptyList()
+        val me = homeNameAsked(q, near, far) ?: return emptyList()
         val query = q.trim()
-        if (query.length < 4 || app.vela.core.data.OfflineAddressStore.looksLikeAddress(query)) return emptyList()
-        // The whole catalog: a chip switched off the rows is still a category when typed.
-        if (app.vela.ui.QuickCategories.isChipQuery(query)) return emptyList()
-        // The Open now default's wording is only ever a kind of place's (#1027).
-        if (_state.value.openNowAuto?.let { openNowAsked(it) == query } == true) return emptyList()
-        fun named(p: Place) = app.vela.core.util.PlaceNames.match(p.name, query).let {
-            it == app.vela.core.util.PlaceNames.Match.EXACT || it == app.vela.core.util.PlaceNames.Match.VARIANT
-        }
-        if (far.any(::named)) return emptyList()
+        fun named(p: Place) = carriesName(p, query)
         val home = runCatching { withContext(Dispatchers.IO) { dataSource.searchOnce(query, me) } }.getOrDefault(emptyList())
         // "Near you" has to mean it: a same-named place 66 miles off, permanently closed, replaced
         // the results once (2026-10-04).
@@ -3096,6 +3104,9 @@ class MapViewModel @Inject constructor(
     // Maps in two hidden views on the chance a place got tapped, two whole web apps per search.
     // A tap's photos and reviews are single RPCs now; the pages load only when actually needed.)
 
+    /** The words of the search whose rows are up ([runSearch]). */
+    private var searchedFor: String? = null
+
     /** [kindOpenNow]: a search of the user's own, which the "Open now on by default" setting may
      *  start with Open now on ([startsOpenNow]). Links, shares and other callers pass false. */
     private fun runSearch(q: String, near: LatLng?, remember: Boolean = true, expand: Boolean = true, kindOpenNow: Boolean = false) {
@@ -3167,7 +3178,14 @@ class MapViewModel @Inject constructor(
         // RPCs, and the hidden pages load only for "More photos", the All reviews page or a
         // details fetch the search reply could not answer.
         searchJob?.cancel()
+        // Other words: the last search's rows and the open place go now, or they stand under the new
+        // words until its answer is in. The same words again (this area, the Open now chip) keep them.
+        val fresh = remember && (q != searchedFor || _state.value.openListId != null)
+        if (remember) searchedFor = q
         searchJob = viewModelScope.launch {
+            if (fresh) _state.update {
+                it.copy(results = emptyList(), pendingImport = null, selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null)
+            }
             // A fresh typed search leaves any along-route browse: picks open places normally again.
             _state.update { it.copy(openListId = null, searching = true, suggestions = emptyList(), querySuggestions = emptyList(), localSuggestions = emptyList(), showSearchThisArea = false, resultsCollapsed = if (expand) false else it.resultsCollapsed, alongRouteDest = null) }
             // A pasted Google Maps SHARE LINK: try the shared-list import (issue #1). The link
@@ -3310,8 +3328,27 @@ class MapViewModel @Inject constructor(
                 // wall), now or a moment ago: the open search answers, as with Google off, and a
                 // card says why. The Open now wording means nothing to it: it gets the plain words.
                 var refused = false
+                // The first page, while the pages after it are fetched: the list opens and the map
+                // frames it, and the answer adds rows at its end. Not where the answer can turn out
+                // to be another list: an address, a view to narrow to, a top hit that opens
+                // directions, the opening-soon rule, or a name to look for around the user.
+                var firstShown = false
+                val early: ((app.vela.core.model.SearchResult) -> Unit)? =
+                    if (isAddress || soonFor != null || narrowToView != null || openDirectionsOnResult || app.vela.core.data.OfflineAddressStore.looksLikeAddress(q)) null
+                    else { first ->
+                        launch {
+                            if (homeNameAsked(q, near, first.places) != null) return@launch
+                            firstShown = true
+                            _state.update {
+                                it.copy(
+                                    results = shownFromYou(it, first.places), selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null,
+                                    status = null, offline = false, resultsMoreQuery = null, resultsLoadingMore = false, resultsBranches = false, resultsBranchesLoaded = false,
+                                )
+                            }
+                        }
+                    }
                 val google = if (app.vela.ui.GoogleFree.on.value) null else try {
-                    dataSource.search(q, near, spanM, rankFrom = rankBias(near))
+                    dataSource.search(q, near, spanM, rankFrom = rankBias(near), early = early)
                 } catch (e: app.vela.core.data.google.GoogleRefusedException) {
                     refused = true
                     null
@@ -3453,7 +3490,8 @@ class MapViewModel @Inject constructor(
                             // `offline` latched until relaunch; seen on-device 2026-07-09).
                             it.copy(
                                 // Rows that ARE the typed address come nearest-first, ahead of everything else.
-                                results = shownFromYou(it, finalResults), selected = if (it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null, status = null, searching = false, offline = false,
+                                // A place opened from the first page stays open.
+                                results = shownFromYou(it, finalResults), selected = if (firstShown || it.pickingOrigin || it.pickingDest || it.pickingStop) it.selected else null, status = null, searching = false, offline = false,
                                 // The chip opens on unless nothing at all is open or opening soon.
                                 // The mark was set as the search started; a chip turned off meanwhile stays off.
                                 openNowAuto = if (soon == null) it.openNowAuto else it.openNowAuto.takeIf { soon.kept > 0 },
@@ -3796,6 +3834,8 @@ class MapViewModel @Inject constructor(
             openDirectionsLink(link)
             return
         }
+        // A place or a search takes the screen from a trip being planned, or it opens under it.
+        if (!_state.value.navigating && (_state.value.directionsOpen || _state.value.alongRouteDest != null)) clearRoute()
         // A place link with no coordinate carries its feature id, whose first half is an S2 cell
         // near the place (issue #796): the search is biased there, not to the phone, so a link to
         // another city finds its place, and the hit whose id matches is the one that opens.
