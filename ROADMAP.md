@@ -668,12 +668,12 @@ All of this has been seen on an emulator with software graphics and in unit test
 
 #### Trips with stops
 
-- The stop search over the map (SPEC 4.11): seen in a simulated drive on an emulator, in portrait and
-  landscape, light and dark, by touch and by keys. An emulator draws no map symbols, so the bubbles
-  with the added minutes have only been seen as pictures out of the app and tapped blind. Check on a
-  phone that they read well over the route, that the blue one is on top, and that a drive with
-  Traffic on stays smooth while they show. Check on a drive that the minutes hold up against the
-  arrival after Add stop.
+- The stop search over the map (SPEC 4.11): seen on a phone on a standing drive in Davis, with the
+  bubbles and their minutes readable over the route, and panning the map at 59 to 68 pictures a
+  second while they show. Check on a drive that it stays smooth in moving traffic, and that the
+  minutes hold up against the arrival after Add stop.
+- The arrow stays above the bar and the stop search before the car is on the route (SPEC 4.7, the
+  pre-engage camera): start a drive on a parking lot, open the search, close it, drive off.
 - A drive resumed after its process died keeps its stops, its saved route's points and its place
   destination (SPEC 4.4, `ResumeStops`): start a trip with a stop, kill the process, resume.
 - A stop offered by a tap while driving goes when the drive ends (SPEC 4.11), and the offer

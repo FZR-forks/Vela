@@ -526,6 +526,8 @@ arrow rises, to clear the road-name pill and the bar. With a large display size 
 - The edges are measured where they are drawn, and a change is taken only once it has held for
   400 ms and moved a dp or more, so dragging the bar or a card animating in does not move the
   camera.
+- The arrow makes room the same way before the car has reached the route, on a parking lot or a
+  driveway.
 
 "Zoom to the next turn" (Settings > Navigation, off by default) is for long stretches between
 turns. Heading-up, the camera zooms out until the next turn sits 72 dp under the turn card, room for

@@ -417,6 +417,7 @@ private const val PREVIEW_LAYER = "vela-preview"
 /** Camera-bearing damping (issue #251). Heavy while the camera is essentially tracking a straight
  *  road, so digitization wiggle does not rotate the map; quick once the error is turn-sized. */
 private const val NAV_IDLE_TICK_MS = 120L
+private const val PRE_ENGAGE_PAD_TAU_S = 0.25 // how fast the arrow makes room for the chrome before it is on the route
 // Standing still (under 0.5 m/s), the free-drive camera ignores target moves smaller than this.
 private const val FOLLOW_STILL_DEADBAND_M = 2.0
 /** The free-drive follow turns heading-up once its speed, averaged over this many seconds, passes
@@ -4802,9 +4803,33 @@ fun VelaMapView(
                 // engaged puck uses, so the 3D models do not fall back to the flat symbol.
                 val cam = mapRef
                 val nowMs = android.os.SystemClock.uptimeMillis()
-                if (cam != null && !hidden && navFollowingHolder.value && navStartTilting[0] && !scaling[0] && !shoving[0] && !twoDown[0] &&
+                val holds = cam != null && !hidden && navFollowingHolder.value && !scaling[0] && !shoving[0] && !twoDown[0] &&
                     nowMs >= preEngageAnimUntil[0]
-                ) {
+                // The arrow's height follows the chrome here too (FRAMING above, SPEC 4.7): a stop
+                // search opened in the lot would cover the arrow. Eased, and written only until it is there.
+                if (cam != null && holds && navStartCutMs[0] != 0L) {
+                    navPuck.framer.track(nowMs, context, cam.width.toInt(), cam.height.toInt(), navBarTopHolder.value, navNorthUpHolder.value, navDriveHolder.value && DriveCamera.wide())
+                    val live = cam.cameraPosition
+                    val left = leftInsetHolder.value.toDouble()
+                    // The padding the camera has, without the north-up slide in it.
+                    fun has(a: Int, b: Int) = live.padding?.let { (it.getOrNull(a) ?: 0.0) - (it.getOrNull(b) ?: 0.0) } ?: 0.0
+                    val padHas = has(1, 3) - (navPuck.framer.padTop(0.0) - navPuck.framer.padBottom(0.0))
+                    val leftHas = has(0, 2) - (navPuck.framer.padLeft(0.0) - navPuck.framer.padRight(0.0))
+                    val padWant = cam.height * navPuck.framer.pad
+                    if (kotlin.math.abs(padWant - padHas) > 1.0 || kotlin.math.abs(left - leftHas) > 1.0) {
+                        val step = (padWant - padHas) * (1.0 - kotlin.math.exp(-dtEase / PRE_ENGAGE_PAD_TAU_S))
+                        val pad = if (kotlin.math.abs(padWant - padHas - step) < 1.0) padWant else padHas + step
+                        cam.moveCamera(
+                            CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder(live)
+                                    .padding(navPuck.framer.padLeft(left), navPuck.framer.padTop(pad), navPuck.framer.padRight(left), navPuck.framer.padBottom(pad))
+                                    .build(),
+                            ),
+                        )
+                        idleFrames = 0
+                    }
+                }
+                if (cam != null && holds && navStartTilting[0]) {
                     val want = if (navNorthUpHolder.value) 0.0
                         else 55.0 * (1.0 - kotlin.math.exp(-(nowMs - navStartCutMs[0]) / 1000.0 / NAV_START_TILT_TAU_S))
                     // MapLibre holds the pitch under a ceiling (SPEC 4.7, Tilt). Asking again for what it
@@ -6574,7 +6599,7 @@ fun VelaMapView(
                                         .zoom(zoom)
                                         .tilt(0.0)
                                         .bearing(if (navNorthUpOn) 0.0 else brg.toDouble())
-                                        .padding(navPuck.framer.padLeft(0.0), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(0.0), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
+                                        .padding(navPuck.framer.padLeft(cameraLeftInsetPx.toDouble()), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(cameraLeftInsetPx.toDouble()), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
                                         .build(),
                                 ),
                             )
@@ -6591,7 +6616,7 @@ fun VelaMapView(
                                         else preTilt)
                                     .bearing(if (navNorthUpOn) 0.0 else brg.toDouble())
                                     // The north-up slide held where the drive left it (NavFramer.slideTarget).
-                                    .padding(navPuck.framer.padLeft(0.0), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(0.0), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
+                                    .padding(navPuck.framer.padLeft(cameraLeftInsetPx.toDouble()), navPuck.framer.padTop(map.height * navPuck.framer.pad), navPuck.framer.padRight(cameraLeftInsetPx.toDouble()), navPuck.framer.padBottom(map.height * navPuck.framer.pad))
                                     .build(),
                             ),
                             550,

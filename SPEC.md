@@ -4828,6 +4828,10 @@ Zoom to the next turn (`ZoomToTurn`, Settings > Navigation, off by default; issu
 - The pre-engage camera (the car not yet on the line, a reroute) takes the same zoom, so a
   reroute does not zoom in and back out. It turns with the GPS course at `PRE_ENGAGE_COURSE_MPS`
   (2 m/s) or more and holds its last heading below that, where the course is noise.
+  The arrow keeps its height over the chrome there as well (Framing): the loop reads the frame,
+  and while the camera's padding differs from it by more than a pixel, eases it there with a time
+  constant of `PRE_ENGAGE_PAD_TAU_S` (0.25 s), so a stop search opened on a parking lot does not
+  cover the arrow. In landscape its padding holds the left column too.
 - When the nav loop restarts (a new route after a reroute, the route back after a stretch off
   it), the puck engages on the fix in hand when it is under `FixAge.MAX_MS` (1 s) old
   (`navReengage` recomposes with it taken as new), the camera's eased state (`camState`)
