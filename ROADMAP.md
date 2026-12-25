@@ -645,6 +645,15 @@ Each says what a check would look at. Take one off the list when it has been see
   unit tests and an emulator. Check on a phone: one camera move per trip, a pick made among the
   early routes kept, Start pressed before the turns are in, and a trip with Avoid tolls on.
 
+#### Opening the app and waiting less
+
+All of this has been seen on an emulator with software graphics and in unit tests only.
+
+- The start picture (SPEC 10.2, dial `startPicture`): check on a phone that the hand-over to the live
+  map does not show, light and dark, with wallpaper colors and with a downloaded region, that
+  the location dot does not double under it, and that no picture shows after a change of theme.
+- The splash screen's removal without its exit animation (SPEC 10.2).
+
 #### Trips with stops
 
 - A drive resumed after its process died keeps its stops, its saved route's points and its place

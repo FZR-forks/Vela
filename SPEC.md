@@ -4907,6 +4907,7 @@ Per-frame values go into `mutableFloatStateOf` holders read in the draw phase.
   `live` as the picked view and selects `place`.
 - The decision reads the permission state and stored values. It requests no permission and
   sends nothing.
+- The first frame shows the map as it looked at the last start (10.2, The start picture).
 
 #### Free-drive follow
 
@@ -9002,7 +9003,8 @@ applied.
 `MISS_MEMO_MS` (10 min), answering an empty list meanwhile. A download, the automatic update pass,
 the rows' update check (`refreshRegionUpdates`) and the download sizes (`regionExtrasMb`) read
 `PmtilesRegionStore.manifestOrNull` and `PoiPackStore.manifestOrNull` instead: the fresh cache,
-else a fetch past the miss memo with `MANIFEST_TIMEOUT_S` (30 s) per try and a second try
+when the server confirmed it, else a fetch past the miss memo with `MANIFEST_TIMEOUT_S` (30 s) per
+try and a second try
 `MANIFEST_RETRY_MS` (2 s) later, and null when it still cannot be read. A good read refills the
 cache and clears the miss. `CellStore` caches both for 10 min. Its manifest is about 25 MB with
 no compression on the wire, so it is read with the download client (no call timeout, 60 s per
@@ -10865,6 +10867,38 @@ the catalog, the ones switched off included; a pick runs that search. The one-bu
 padding, with its first chip in line with the search bar. In landscape, beside the bar, only
 its end runs out. A navigation bar on the side ends the row at its edge, and focus on the first
 or last chip scrolls the row all the way to that end.
+
+#### The start picture
+
+A map that starts has no tile, label or shader yet and fills in piece by piece. `StartPicture`
+(dial `startPicture`) puts the last picture of the start view on the screen with the first frame
+and shows the live map under it once that is drawn.
+
+- The picture is taken (`PixelCopy` of the map's surface, a JPEG at quality 92) when the map has
+  been drawn and still for 3 s on a view the next start would open on, and when the app is left on
+  such a view. `startFor` (4.7, Where the map opens) answers that for the view at hand, so it works
+  for every choice but driving mode, whose camera is its own. The view must have the start's zoom,
+  and its middle must be within 35% of the screen of the start's. Only the bare map: no results,
+  place, route or drive, not turned or tilted, not in picture-in-picture.
+- `cacheDir/start-map.jpg` holds one picture. `start-map.txt`, written after it, holds the view and
+  everything that decides the look: the app's version code, style, theme, layers, house numbers,
+  names, language and display size. Another look or a screen of another size shows no picture. No
+  backup carries the cache folder, and "Clear history" and "Clear map cache" delete both files.
+- `MainActivity.onCreate` starts the decode on a thread of its own. The picture is drawn over the
+  map and under the controls, moved so that its ground lies where the live camera has it, and
+  follows that camera.
+- It fades in 160 ms once the live map has all it needs and has been still for 150 ms, or after
+  6 s. It goes at once when the camera zooms, turns, tilts or moves farther, or when anything opens
+  on the map.
+- Not on a phone in low-memory mode, and not with "texture" rendering, which has no surface to copy.
+
+The splash screen is removed with the app's first frame (`setOnExitAnimationListener`). Android's
+own exit is an animation of about 400 ms over a map surface that is still black.
+
+Cold start on the emulator, software graphics, both apps compiled (`scripts/speed/race.py map`,
+medians of four): the picture is on the screen at 3.0 s and hands over to the live map at about
+5.4 s, with 0.4% of the map's pixels changing. With the dial at 0 the live map is complete at 4.3 s.
+Google Maps 25.36 takes 7.6 s.
 
 #### Drive chrome
 
@@ -12792,6 +12826,7 @@ rows are out of order. One row per key on one line, sorted by key with case igno
 | `startJoinS` | 90 (`StartJoin.GRACE_S`) | 10 to 300 | remote+adb | `StartJoin.kt` | fixes (a second each) the car has to reach the line before the off-route rules come back |
 | `startJoinWrongDeg` | 120 (`StartJoin.WRONG_WAY_DEG`) | 90 to 170 | remote+adb | `StartJoin.kt` | a course this far or more off the line's way, inside the off-route corridor at the heading term's speed, counts toward a wrong way beside the street |
 | `startJoinWrongFixes` | 2 (`StartJoin.WRONG_WAY_FIXES`) | 1 to 10 | remote+adb | `StartJoin.kt` | fixes in a row of that which end the start's wait: a wrong way, not a lot (4.6, Rerouting) |
+| `startPicture` | 1 | switch | remote+adb | `StartPicture.kt` | the map's last start picture is shown at a start until the live map is drawn, and a new one is kept (10.2, The start picture); 0 neither |
 | `startQuiet` | 1 | switch | remote+adb | `StartJoin.kt` | a reroute asked before the car has been on its route, in the first `startJoinS` plus 10 fixes of a drive, plans again quietly, once per start: no chime, no "Rerouting" (4.6, Rerouting); 0 announces it |
 | `stateRouteKnownCodes` | 1 | switch | remote+adb | `NavStrings.kt` | English says a hyphenated route number as "State Route" only for a US state or Canadian province code (9.1); 0 does it for any two capitals ("AP-7") |
 | `stationNameMatch` | 1 | switch | remote+adb | `OpenServiceDials.kt` | two stations of different transit feeds within 160 m are one icon when their names nest, and an intercity stop named for its city joins the nearest station within 200 m (8, Stops and boards); 0 joins stations on an equal station key or a shared station code only |
