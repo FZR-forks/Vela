@@ -52,6 +52,7 @@ object LocalBasemapTiles : Interceptor {
                 .addInterceptor(app.vela.core.net.NetHealth.interceptor)
                 .addInterceptor(app.vela.diag.NetCount) // after the local hook too: only what reaches the network
                 .addInterceptor(ReleaseRedirects) // a release file's signed address, kept between range reads
+                .eventListenerFactory(app.vela.core.net.NetTimes)
                 .build()
             TileKeeper.inner = tiles
             app.vela.ui.MemoryPressure.register { TileKeeper.clear() }

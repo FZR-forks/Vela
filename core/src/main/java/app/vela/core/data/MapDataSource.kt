@@ -174,7 +174,16 @@ interface MapDataSource {
         behind: List<LatLng> = emptyList(),
         // Filled in when the routes were judged against [departBearingDeg] or [behind].
         turnRound: TurnRoundVerdict? = null,
+        // A planning fetch only: called at most once, on a worker thread, with routes that can be
+        // drawn and timed while their turns are still being put together ([Route.early]). The
+        // returned list replaces them. Never called once the fetch has returned.
+        early: ((List<Route>) -> Unit)? = null,
     ): List<Route>
+
+    /** The first route Google gives with tolls avoided, its line and times only
+     *  ([Route.provisional]), or null when Google was not asked, did not answer or cannot be told
+     *  to avoid them. One request: enough to say whether the fastest route has tolls. */
+    suspend fun tollFreeLine(origin: LatLng, destination: LatLng, waypoints: List<LatLng>, avoidHighways: Boolean, avoidFerries: Boolean): Route? = null
 
     /** The time the chooser's Drive tab would show for a trip (the fastest route's, in traffic
      *  when known), for a travel-mode chip: one Google request when Google answers, the whole

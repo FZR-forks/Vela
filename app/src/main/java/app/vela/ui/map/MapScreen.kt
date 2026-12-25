@@ -3838,11 +3838,7 @@ private fun MapSurface(
             else -> null
         },
         transitNavLeg = state.transitNav?.stepIndex,
-        tripEndpoints = if (state.transitNav == null && state.directionsOpen && !state.navigating && !state.replaying &&
-            state.travelMode == app.vela.core.model.TravelMode.TRANSIT && state.transitPreview == null) {
-            listOfNotNull(state.directionsOrigin?.location ?: state.myLocation) +
-                state.directionsWaypoints.map { it.location } + listOfNotNull(state.selected?.location)
-        } else emptyList(),
+        tripEndpoints = TripFit.ends(state),
         // Grayed, tappable alternates (Google-style) — only off-nav, with a chooser up.
         alternates = if (state.navigating) emptyList() else run {
             val activeIdx = state.routes.indexOf(state.activeRoute)
@@ -4121,7 +4117,7 @@ private fun BoxScope.ClassicDirectionsHost(
         onSelectRoute = vm::selectRoute,
         onStartNav = onStartNav,
         minimizeTick = dirPanTick,
-        onSteps = if (state.activeRoute != null) vm::openSteps else null,
+        onSteps = if (state.activeRoute?.early == false) vm::openSteps else null,
         onSearchAlongRoute = vm::searchAlongRoute,
         onWalkDirections = vm::walkDirections,
         onStartTransit = vm::startTransitNav,

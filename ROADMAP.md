@@ -638,6 +638,13 @@ Each says what a check would look at. Take one off the list when it has been see
 - "Only when it saves at least" under "Take faster routes automatically" (#1029): an offer that
   saves less goes at zero.
 
+#### Route loading
+
+- The route's line and time are drawn as Google answers, the turns follow, and the map frames the
+  trip's ends while it waits (SPEC 4.1, The early route, dial `earlyRoute`; 10.2, Framing a trip):
+  unit tests and an emulator. Check on a phone: one camera move per trip, a pick made among the
+  early routes kept, Start pressed before the turns are in, and a trip with Avoid tolls on.
+
 #### Trips with stops
 
 - A drive resumed after its process died keeps its stops, its saved route's points and its place
