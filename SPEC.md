@@ -10902,6 +10902,8 @@ reuses it.
 - Landscape browse chrome is one line. The condition (`landscapeOneLine`) does not include
   `!searchOpen`: focusing the bar flips `searchOpen`, and moving the bar to another subtree would
   remount and blur it, which flips `searchOpen` back.
+- During a drive `searchOpen` is true only while a stop or an endpoint is being picked. The drive has
+  no search box, and one that was focused when a link opened the trip leaves without a blur.
 - The search page's full-size background (`SheetPalette.bg`) is drawn while `searchOpen`, except
   under `SearchGates.pickingResults`: a search submitted while picking a stop or an endpoint
   shows its results sheet over the map, and the background drawn there read as a black map
