@@ -496,11 +496,11 @@ private fun restrictHouseNumbers(map: MapLibreMap, view: MLLatLngBounds, applied
     if (h <= 0 || w <= 0) return
     val have = (applied[1] as? DoubleArray).takeIf { applied[0] === style } // [s, w, n, e]
     if (have != null) {
-        val inside = view.latitudeSouth - h * 0.25 >= have[0] && view.longitudeWest - w * 0.25 >= have[1] &&
-            view.latitudeNorth + h * 0.25 <= have[2] && view.longitudeEast + w * 0.25 <= have[3]
-        if (inside && (have[2] - have[0]) <= h * 15) return
+        val inside = view.latitudeSouth - h * 0.35 >= have[0] && view.longitudeWest - w * 0.35 >= have[1] &&
+            view.latitudeNorth + h * 0.35 <= have[2] && view.longitudeEast + w * 0.35 <= have[3]
+        if (inside && (have[2] - have[0]) <= h * 20) return
     }
-    val box = doubleArrayOf(view.latitudeSouth - h, view.longitudeWest - w, view.latitudeNorth + h, view.longitudeEast + w)
+    val box = doubleArrayOf(view.latitudeSouth - h * 2.0, view.longitudeWest - w * 2.0, view.latitudeNorth + h * 2.0, view.longitudeEast + w * 2.0)
     val ring = listOf(
         Point.fromLngLat(box[1], box[0]), Point.fromLngLat(box[3], box[0]), Point.fromLngLat(box[3], box[2]),
         Point.fromLngLat(box[1], box[2]), Point.fromLngLat(box[1], box[0]),
@@ -554,7 +554,11 @@ private fun markerFitKey(markers: List<MapMarker>): Int =
 // setGeoJson (a full symbol re-tessellation) when they're unchanged. Nulled on style reload (the fresh
 // source is empty and must repopulate). Single map instance, so file scope is fine.
 private var lastAppliedMarkers: List<MapMarker>? = null
-private var lastAppliedAmbient: List<MapMarker>? = null
+private var lastScheduledAmbient: List<MapMarker>? = null
+private var ambientApplyJob: kotlinx.coroutines.Job? = null
+private val ambientApplyScope = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+)
 private var lastAppliedParking: LatLng? = null
 private var lastSavedIconTick = -1
 private var lastAppliedSavedPins: List<SavedPin>? = null // saved-place pins (issue #171), same gate pattern
@@ -568,6 +572,7 @@ private var lastAppliedControls: List<app.vela.core.data.TrafficControl>? = null
 private var navTurnHiddenControl: LatLng? = null
 private var lastFlockControls: List<app.vela.core.data.TrafficControl>? = null
 private var lastAppliedFlock: List<app.vela.core.data.AlprCamera>? = null
+private var lastCamFloorRouteEmpty: Boolean? = null
 private var lastAppliedSpeedCams: List<app.vela.core.data.SpeedCamera>? = null
 private var lastAppliedTransitStops: List<app.vela.core.data.transit.Transitous.MapStop>? = null
 
@@ -828,6 +833,15 @@ private val ambientRedo2 = arrayOfNulls<Runnable>(1) // ... and the late one
 // was the hitch (measured 2026-09-16: ten stalls per scrub in Both, none in either single mode).
 // It now waits until the map has been still for TWIN_PASS_STILL_MS.
 private val lastCameraMoveMs = longArrayOf(0L)
+
+// Avoid triggering a GeoJSON re-tile mid-gesture. Bound the delay for continuous camera motion.
+private suspend inline fun waitForMapPause(stillMs: Long, busy: () -> Boolean) {
+    repeat(15) {
+        if (!busy() && android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0] >= stillMs) return
+        kotlinx.coroutines.delay(80)
+    }
+}
+
 private val lastMapFrameMs = longArrayOf(0L) // uptime of the last frame the map finished drawing
 private const val TWIN_PASS_STILL_MS = 700L
 // Uptime a waiting twin pass last found nothing of the map shown (MapHidden). The pass waits
@@ -1106,6 +1120,8 @@ fun VelaMapView(
     val mapButtonsPx = with(density) { (MAP_BUTTON_CENTER_DP * 2).roundToPx() }
     val compassStock = remember { arrayOfNulls<android.graphics.drawable.Drawable>(1) }
     val compassIsNav = remember { booleanArrayOf(false) }
+    val browsePanDropped = remember { booleanArrayOf(false) }
+    val userPannedHand = remember { booleanArrayOf(false) }
     val poiTap = rememberUpdatedState(onPoiTap)
     val openPlaceTap = rememberUpdatedState(onOpenPlaceTap)
     val mapTap = rememberUpdatedState(onMapTap)
@@ -1365,6 +1381,7 @@ fun VelaMapView(
         prefs.edit().putBoolean("map_init_inflight", true).apply()
         val opts = org.maplibre.android.maps.MapLibreMapOptions.createFromAttributes(context)
             .textureMode(prefs.getBoolean("texture_render", fragileGpuDefault()))
+            .asyncRendererCleanup(true)
         // Open where the app already thinks it is (last known fix or the simulated point), at
         // street zoom: from MapLibre's world default the first follow flew in through every zoom.
         // A start view (Settings > Map, "Where the map opens") comes with its own zoom.
@@ -1434,14 +1451,16 @@ fun VelaMapView(
                 // Capture the zoom CONTINUOUSLY (not only on end) so the override is set even
                 // if the end callback is missed; we keep FOLLOWING at it and never detach.
                 override fun onZoom() {
+                    lastCameraMoveMs[0] = android.os.SystemClock.uptimeMillis()
                     if (navModeHolder.value) {
+                        val z = map.zoom
                         val cp = map.cameraPosition
-                        navUserZoom[0] = cp.zoom
+                        navUserZoom[0] = z
                         zoomOverride.value(true)
                         // Flatten as the pinch zooms out, while it is happening: the ticker
                         // stands aside during a gesture, and a tilted view of a whole city is
                         // what stalls (navTiltCap).
-                        val cap = navTiltCap(cp.zoom)
+                        val cap = navTiltCap(z)
                         if (cp.tilt > cap + 0.5) runCatching {
                             map.moveCamera(CameraUpdateFactory.tiltTo(cap))
                             navTiltEase[0] = cap
@@ -1992,7 +2011,10 @@ fun VelaMapView(
         // loaded when the zoom reaches them.
         runCatching {
             val minZ = if (driveLive) 15.4f else CONTROLS_BROWSE_SHOW_ZOOM
-            (style.getLayer(CONTROLS_LAYER))?.minZoom = minZ
+            (style.getLayer(CONTROLS_LAYER) as? SymbolLayer)?.apply {
+                minZoom = minZ
+                if (ZoomFades.on()) setProperties(PropertyFactory.iconOpacity(ZoomFades.rise(minZ)))
+            }
             (style.getLayer(CONTROLS_CLAIM_LAYER))?.minZoom = minZ
         }
         // Bus-stop icons + their name labels are browse furniture, not a driving aid — hide the
@@ -2121,13 +2143,13 @@ fun VelaMapView(
             classic -> "#dde1e7"              // == applyClassicLight building
             contrast && darkTheme -> CONTRAST_DARK.building
             darkTheme -> MODERN_DARK.building
-            else -> "#e2e3e9"                 // == applyLight building
+            else -> "#f0eded"                 // == applyLight building
         }
         val line = when {
             classic && darkTheme -> "#464c56"
             contrast && darkTheme -> CONTRAST_DARK.buildingLine
             darkTheme -> MODERN_DARK.buildingLine
-            else -> "#c4c9d1" // classic-light + modern-light share this outline
+            else -> "#e0e2e5"
         }
         val below = runCatching { MapLayerOrder.buildingOverlay(StyleStack(style)) }.getOrNull() ?: MapLayerOrder.Slot.Top // beneath OSM buildings so they win wherever OSM has them
         prefetchStreamed(buildingOverlays)
@@ -2534,11 +2556,29 @@ fun VelaMapView(
                 // per 400 m cell at z15, the top fifteen at z16, everything from z17. Opacity, not
                 // a filter: a hidden dot still costs nothing, and MapLibre filters cannot read
                 // the zoom. Tap queries only see drawn dots either way.
+                // Each tier rises from nothing at the whole zoom its tiles come in at, most of it in
+                // the first third of the level (a feature's opacity is only read at whole zooms, so
+                // the curve between them is the base's): as a step they all came and went at once.
                 fun dotsAbove(n: Int) = Expression.switchCase(
                     Expression.lte(Expression.get("rank"), Expression.literal(n)),
                     Expression.literal(0.92f), Expression.literal(0f),
                 )
                 val dotsUnlessPacked = Expression.switchCase(packedGeneric, Expression.literal(0f), Expression.literal(0.92f))
+                val dotOpacity = if (ZoomFades.on()) Expression.interpolate(
+                    Expression.exponential(0.02f), Expression.zoom(),
+                    Expression.stop(15f, Expression.literal(0f)),
+                    Expression.stop(16f, dotsAbove(6)),
+                    Expression.stop(17f, dotsAbove(15)),
+                    Expression.stop(18f, dotsUnlessPacked),
+                    Expression.stop(19f, dotsUnlessPacked),
+                    Expression.stop(20f, Expression.literal(0.92f)),
+                ) else Expression.step(
+                    Expression.zoom(),
+                    dotsAbove(6),
+                    Expression.stop(16f, dotsAbove(15)),
+                    Expression.stop(17f, dotsUnlessPacked),
+                    Expression.stop(GENERIC_REVEAL_ZOOM, Expression.literal(0.92f)),
+                )
                 val dots = CircleLayer("vela-places-dots-$i", srcId).apply {
                     setSourceLayer("places")
                     setMinZoom(15f)
@@ -2551,25 +2591,9 @@ fun VelaMapView(
                             ),
                         ),
                         PropertyFactory.circleStrokeWidth(1.2f),
-                        PropertyFactory.circleStrokeColor(if (darkTheme) "#162640" else "#f8f7f7"),
-                        PropertyFactory.circleOpacity(
-                            Expression.step(
-                                Expression.zoom(),
-                                dotsAbove(6),
-                                Expression.stop(16f, dotsAbove(15)),
-                                Expression.stop(17f, dotsUnlessPacked),
-                                Expression.stop(GENERIC_REVEAL_ZOOM, Expression.literal(0.92f)),
-                            ),
-                        ),
-                        PropertyFactory.circleStrokeOpacity(
-                            Expression.step(
-                                Expression.zoom(),
-                                dotsAbove(6),
-                                Expression.stop(16f, dotsAbove(15)),
-                                Expression.stop(17f, dotsUnlessPacked),
-                                Expression.stop(GENERIC_REVEAL_ZOOM, Expression.literal(0.92f)),
-                            ),
-                        ),
+                        PropertyFactory.circleStrokeColor(if (darkTheme) MODERN_DARK.land else "#f5f3f3"),
+                        PropertyFactory.circleOpacity(dotOpacity),
+                        PropertyFactory.circleStrokeOpacity(dotOpacity),
                     )
                 }
                 val layer = SymbolLayer("vela-places-$i", srcId).apply {
@@ -2626,7 +2650,7 @@ fun VelaMapView(
                         ),
                         PropertyFactory.iconIgnorePlacement(false),
                         PropertyFactory.iconPadding(1.5f),
-                        PropertyFactory.symbolSortKey(Expression.subtract(Expression.literal(10f), Expression.get("prominence"))),
+                        PropertyFactory.symbolSortKey(SymbolSort.byProminence()),
                         // Every icon carries its name, the way Google's do (an unlabeled pin reads as
                         // clutter, user 2026-09-14): the label steps equal the icon steps, and
                         // collision alone decides which labels survive a crowded block.
@@ -2673,7 +2697,6 @@ fun VelaMapView(
                         PropertyFactory.textVariableAnchor(
                             arrayOf(
                                 Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_LEFT,
-                                Property.TEXT_ANCHOR_TOP, Property.TEXT_ANCHOR_BOTTOM,
                             ),
                         ),
                         PropertyFactory.textRadialOffset(1.4f),
@@ -3078,6 +3101,7 @@ fun VelaMapView(
     // flag and this relaunches into the reset branch, handing the source back to applyData.
     LaunchedEffect(navMode, driveFollowing) {
         if (navMode || !driveFollowing) {
+            browsePanDropped[0] = false
             browseBeam[0] = Float.NaN   // applyData paints the raw fix again once we're not following
             browseCam[0] = Double.NaN
             browseDot[0] = Double.NaN; browseDot[2] = 0.0; browseDot[3] = 0.0
@@ -3091,6 +3115,7 @@ fun VelaMapView(
             browseFlying[0] = false // whatever canceled the follow also canceled the flight (onCancel), but never leak
             return@LaunchedEffect
         }
+        browsePanDropped[0] = false
         // A drive drawn free (paused, or off its route) hands over heading-up at the drive's speed. Started north-up, the map
         // turned to north and back while the slow speed average caught up (SPEC 4.6, Pause).
         if (navFreeHolder.value) {
@@ -3199,7 +3224,7 @@ fun VelaMapView(
             var camLat = tgtLat; var camLng = tgtLng
             var lookLat = tgtLat; var lookLng = tgtLng // camera aim point (ahead of the puck while driving)
             var attSettling = false // true while bearing/tilt are still easing (to course-up or north-up)
-            if (cam != null && !scaling[0] && !shoving[0] && !twoDown[0] && !browseFlying[0]) {
+            if (cam != null && !scaling[0] && !shoving[0] && !twoDown[0] && !browseFlying[0] && !browsePanDropped[0]) {
                 if (browseCam[0].isNaN()) {
                     val cp = cam.cameraPosition
                     // First follow-engagement. If the camera is zoomed OUT past street level - a cold
@@ -3376,7 +3401,7 @@ fun VelaMapView(
                 // The dot where the block above put it (the eased position, or the fix).
                 setMeSource(style, LatLng(dotLat, dotLng), beam)
                 browseDot[0] = dotLat; browseDot[1] = dotLng
-                if (cam != null && !scaling[0] && !shoving[0] && !twoDown[0] && !browseFlying[0]) {
+                if (cam != null && !scaling[0] && !shoving[0] && !twoDown[0] && !browseFlying[0] && !browsePanDropped[0]) {
                     if (attSettling || !zoomEase.isNaN() || (browseDrive[1] > 0.5 && !northLockHolder.value && app.vela.ui.TurnWithTravel.on.value)) {
                         // Easing attitude (course-up while driving, back to north-up flat
                         // otherwise): drive it alongside the aim point (zoom left unset =
@@ -4945,7 +4970,11 @@ fun VelaMapView(
                     // time the camera first moves, onZoomBegin/onShoveBegin has set the flag:
                     // the ordering the nav listener already relies on. gestureMove stays set
                     // either way so "Search this area" still keys off a zoom change.
-                    if (gestureMove[0] && !scaling[0] && !shoving[0] && twoFingerMove[0] == 0f) userPan.value()
+                    if (gestureMove[0] && !scaling[0] && !shoving[0] && twoFingerMove[0] == 0f) {
+                        browsePanDropped[0] = true
+                        userPannedHand[0] = true
+                        userPan.value()
+                    }
                 }
                 // Tell a PAN from a PINCH during nav (the move-started reason can't): a pan
                 // detaches the follow-camera so you can look around (the Re-center button
@@ -4974,7 +5003,7 @@ fun VelaMapView(
                             twoFingerMove[1] += kotlin.math.hypot(detector.lastDistanceX, detector.lastDistanceY)
                             if (twoFingerMove[1] < TWO_FINGER_PAN_DP * context.resources.displayMetrics.density) return
                             twoFingerMove[0] = 0f
-                            if (!navModeHolder.value) userPan.value()
+                            if (!navModeHolder.value) { browsePanDropped[0] = true; userPannedHand[0] = true; userPan.value() }
                         }
                         if ((navModeHolder.value || navFreeHolder.value) && !scaling[0] && !shoving[0]) {
                             overviewLive[0] = false
@@ -4990,7 +5019,7 @@ fun VelaMapView(
                 val turnEnded = booleanArrayOf(false)
                 map.addOnRotateListener(object : MapLibreMap.OnRotateListener {
                     override fun onRotateBegin(detector: org.maplibre.android.gestures.RotateGestureDetector) {
-                        if (!navModeHolder.value) userPan.value()
+                        if (!navModeHolder.value) { browsePanDropped[0] = true; userPannedHand[0] = true; userPan.value() }
                     }
                     override fun onRotate(detector: org.maplibre.android.gestures.RotateGestureDetector) {}
                     // Checked once the camera rests (the idle listener below), because the
@@ -5070,9 +5099,7 @@ fun VelaMapView(
                         // adds some, which clears the key. Saves listing every layer per frame.
                         if (ovlGateKey[0] == "none") return@runCatching
                         if (ovlGate.running) return@runCatching // a run is in flight
-                        // Nothing of the map can be seen (MapHidden): nobody sees what a probe would
-                        // decide, and the tickers write again when it shows.
-                        if (MapHidden.now) return@runCatching
+                        if (MapHidden.now || scaling[0] || twoDown[0] || flightDepth[0] > 0) return@runCatching
                         // The render thread owes a frame (a map just shown again, a slow phone): a
                         // probe would wait for it. The camera's next idle asks again.
                         if (OverlayGate.renderBehind(android.os.SystemClock.uptimeMillis(), lastCameraMoveMs[0], lastMapFrameMs[0])) return@runCatching
@@ -5080,10 +5107,24 @@ fun VelaMapView(
                         // the user's pan, and hiding is always safe at once; the drive's timer
                         // probes again once the camera is back on the car.
                         if (navNow && !navFollowingHolder.value) return@runCatching
-                        val c = map.cameraPosition.target
-                        val key = if (c == null) "?" else "${(c.latitude * 200).toInt()}/${(c.longitude * 200).toInt()}/${if (navNow) "nav" else zoomNow.toInt().toString()}"
-                        val now = android.os.SystemClock.elapsedRealtime()
                         val sinceMove = android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0]
+                        if (!navNow && (sinceMove < 600L || !ovlRenderSettled[0])) {
+                            if (!ovlRetryPending[0]) {
+                                ovlRetryPending[0] = true
+                                val delayMs = if (sinceMove < 600L) (600L - sinceMove) + 50L else 250L
+                                mv.postDelayed({
+                                    ovlRetryPending[0] = false
+                                    ovlGateRef[0]?.invoke()
+                                }, delayMs)
+                            }
+                            return@runCatching
+                        }
+                        val c = map.cameraPosition.target
+                        // OSM building coverage in a ~500m cell is the same at z16, z17, and z18
+                        // (same z14 basemap tiles), so omit zoom from the browse key to avoid
+                        // re-probing on every integer zoom crossing.
+                        val key = if (c == null) "?" else "${(c.latitude * 200).toInt()}/${(c.longitude * 200).toInt()}/${if (navNow) "nav" else "b"}"
+                        val now = android.os.SystemClock.elapsedRealtime()
                         val wait = ovlGate.decide(now, key, ovlGateKey[0], ovlDirty[0], navNow, sinceMove)
                         if (wait == OverlayGate.SKIP) return@runCatching
                         if (wait > 0) {
@@ -5129,6 +5170,13 @@ fun VelaMapView(
                         val hits = intArrayOf(0); val idx = intArrayOf(0)
                         val step = object : Runnable {
                             override fun run() {
+                                val curZoom = runCatching { map.cameraPosition.zoom }.getOrDefault(0.0)
+                                val moveAge = android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0]
+                                if (scaling[0] || twoDown[0] || flightDepth[0] > 0 || curZoom < 16.0 || (!navNow && moveAge < 550L)) {
+                                    ovlGate.ended(android.os.SystemClock.elapsedRealtime())
+                                    ovlGateKey[0] = ""
+                                    return
+                                }
                                 if (OverlayGate.renderBehind(android.os.SystemClock.uptimeMillis(), lastCameraMoveMs[0], lastMapFrameMs[0])) {
                                     // Fell behind since the run began: stop before waiting on it.
                                     ovlGate.busy(android.os.SystemClock.elapsedRealtime()); ovlGateKey[0] = ""
@@ -5157,7 +5205,10 @@ fun VelaMapView(
                                     android.util.Log.d("VelaOverlay", "probe waited $waited ms: run stopped")
                                     return
                                 }
-                                if (idx[0] < points.size) { mv.postOnAnimation(this); return }
+                                if (idx[0] < points.size) {
+                                    if (navNow) mv.postOnAnimation(this) else mv.postDelayed(this, 32L)
+                                    return
+                                }
                                 ovlGate.ended(t)
                                 val cover = hits[0].toFloat() / points.size
                                 val osmDense = cover >= app.vela.ui.AppTune.value("overlayCoverFrac", OSM_COVER_FRAC.toDouble()).toFloat()
@@ -5254,7 +5305,7 @@ fun VelaMapView(
                     // dropped frame under a moving map. A drive with no route whose map follows
                     // the car is a drive too.
                     val driving = navModeHolder.value || driveFollowingHolder.value
-                    if (!(driving && (mySpeedHolder.value ?: 0f) > HOUSE_NUMBER_NAV_MAX_MPS)) restrictHouseNumbers(map, b, houseNumberBox)
+                    if (!scaling[0] && !twoDown[0] && !(driving && (mySpeedHolder.value ?: 0f) > HOUSE_NUMBER_NAV_MAX_MPS)) restrictHouseNumbers(map, b, houseNumberBox)
                     viewport.value(
                         b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast,
                         map.cameraPosition.zoom,
@@ -5343,6 +5394,15 @@ fun VelaMapView(
                     // A count per second hides what the eye sees: 55 frames with three 100 ms holes
                     // reads "55 fps" and looks like stutter. So the gaps are logged too.
                     var lastFrame = 0L; var worst = 0L; var over33 = 0; var over50 = 0
+                    // What a frame asks of the GPU, from MapLibre's own counters: the draw calls it made.
+                    // A frame rate depends on the machine it is read on, and this number does not.
+                    val draws = longArrayOf(0L, 0L)
+                    mv.addOnDidFinishRenderingFrameListener(
+                        org.maplibre.android.maps.MapView.OnDidFinishRenderingFrameWithStatsListener { _, stats ->
+                            draws[0] += stats.numDrawCalls.toLong()
+                            draws[1]++
+                        },
+                    )
                     mv.addOnDidFinishRenderingFrameListener { _, _, _ ->
                         frames++
                         // The first frame after the map showed again (MapHidden): how long it lagged.
@@ -5384,7 +5444,8 @@ fun VelaMapView(
                                     )
                                 }
                             } ?: ""
-                            android.util.Log.d("VelaFps", "${frames * 1000L / (now - since)} fps (${frames} frames) z=%.2f-%.2f brg %.0f>%.0f idle=%d worst=%dms slow33=%d slow50=%d ovl=%d/%dms/%dms".format(zLo, zHi, b0, b1, idleEvents[0], worst, over33, over50, ovlProbeStat[0], ovlProbeStat[1], ovlProbeStat[2]) + turn)
+                            android.util.Log.d("VelaFps", "${frames * 1000L / (now - since)} fps (${frames} frames) z=%.2f-%.2f brg %.0f>%.0f idle=%d worst=%dms slow33=%d slow50=%d ovl=%d/%dms/%dms".format(zLo, zHi, b0, b1, idleEvents[0], worst, over33, over50, ovlProbeStat[0], ovlProbeStat[1], ovlProbeStat[2]) + " draws=${if (draws[1] > 0) draws[0] / draws[1] else 0}" + turn)
+                            draws.fill(0L)
                             ovlProbeStat.fill(0L)
                             worst = 0; over33 = 0; over50 = 0
                             idleEvents[0] = 0
@@ -5500,9 +5561,19 @@ fun VelaMapView(
                     if (ovlGate.tilesLanded()) ovlDirty[0] = true
                     runOvlGate()
                     osmFillPending[0]?.let { osmFillHandler.removeCallbacks(it) }
-                    val fill = Runnable { osmFillPending[0] = null; map.getStyle()?.let { st -> if (st.isFullyLoaded) osmFillIn(map, st) } }
+                    lateinit var fill: Runnable
+                    fill = Runnable {
+                        osmFillPending[0] = null
+                        val sinceMove = android.os.SystemClock.uptimeMillis() - lastCameraMoveMs[0]
+                        if (scaling[0] || twoDown[0] || sinceMove < 900L) {
+                            osmFillPending[0] = fill
+                            osmFillHandler.postDelayed(fill, (950L - sinceMove).coerceAtLeast(350L))
+                            return@Runnable
+                        }
+                        map.getStyle()?.let { st -> if (st.isFullyLoaded) osmFillIn(map, st) }
+                    }
                     osmFillPending[0] = fill
-                    osmFillHandler.postDelayed(fill, 500)
+                    osmFillHandler.postDelayed(fill, 950)
                 }
                 map.addOnCameraMoveListener {
                     lastCameraMoveMs[0] = android.os.SystemClock.uptimeMillis()
@@ -5624,7 +5695,10 @@ fun VelaMapView(
         if (compassStock[0] == null) compassStock[0] = map.uiSettings.compassImage
         val browseRight = with(density) { MAP_BUTTON_CENTER_DP.roundToPx() } - (compassStock[0]?.intrinsicWidth ?: 0) / 2
         val browseStep = if (compassBesideZoom) with(density) { COMPASS_BESIDE_ZOOM_DP.roundToPx() } else 0
-        map.uiSettings.setCompassMargins(0, compassTopPx, (if (navMode) compassRightPx else browseRight.coerceAtLeast(0) + browseStep) + sideNavRightPx, 0)
+        val compassRightNow = (if (navMode) compassRightPx else browseRight.coerceAtLeast(0) + browseStep) + sideNavRightPx
+        if (map.uiSettings.compassMarginTop != compassTopPx || map.uiSettings.compassMarginRight != compassRightNow) {
+            map.uiSettings.setCompassMargins(0, compassTopPx, compassRightNow, 0)
+        }
         // In a drive the compass wears the nav buttons' dress; browsing keeps the map's own.
         val wantNavCompass = navMode
         if (compassIsNav[0] != wantNavCompass) {
@@ -5634,22 +5708,8 @@ fun VelaMapView(
                 else compassStock[0]?.let { map.uiSettings.setCompassImage(it) }
             }
         }
-        // Picture-in-picture (2026-09-13): no compass in a mini map (it sat on the road in the
-        // window's corner), and NO GESTURES: the system's own tap/double-tap on the PiP window
-        // reached the map as a gesture, which dropped the follow camera, so the restored app
-        // came back detached and needed a Re-center every time (user report).
-        val pipNow = app.vela.ui.PipMode.active.value
-        map.uiSettings.isCompassEnabled = !pipNow
-        map.uiSettings.setAllGesturesEnabled(!pipNow)
-        // ("All" turns tilt and rotation back on, and this block runs on every update: the
-        // settings come last.)
-        if (!tiltGestures) map.uiSettings.isTiltGesturesEnabled = false
-        if (northLock) map.uiSettings.isRotateGesturesEnabled = false
-        // Browse keeps Google's fade-when-north; NAV shows the compass the whole drive - a
-        // stationary route start is often still north-up, which faded it out right when the
-        // user looked for it (user 2026-07-14; Google pins it during nav too). With "Keep north
-        // up" the drive compass has nothing to switch, so it fades at north like the browse one.
-        map.uiSettings.setCompassFadeFacingNorth((!navMode || northLock) && browseUserTilt[0].isNaN())
+        val fadeNorth = (!navMode || northLock) && browseUserTilt[0].isNaN()
+        if (map.uiSettings.isCompassFadeWhenFacingNorth != fadeNorth) map.uiSettings.setCompassFadeFacingNorth(fadeNorth)
 
         // Fraction of the route already driven (for the traversed-gray gradient) —
         // 0 unless we're navigating and on the line.
@@ -6017,9 +6077,12 @@ fun VelaMapView(
                 lastControlsVis = null
                 parkingApplied = false
                 lastAppliedSavedPins = null
-                lastAppliedAmbient = null
+                lastScheduledAmbient = null
+                ambientApplyJob?.cancel()
+                ambientApplyJob = null
                 lastAppliedControls = null
                 lastAppliedFlock = null
+                lastCamFloorRouteEmpty = null
                 lastAppliedSpeedCams = null
                 lastAppliedTransitStops = null
                 lastTransitBusHidden = null
@@ -6041,6 +6104,7 @@ fun VelaMapView(
                 splitReset[0] = true
                 PoiIcons.satellite = satelliteOn
                 PoiIcons.addTo(context, style)
+                runCatching { style.transition = org.maplibre.android.style.layers.TransitionOptions(300, 0, true) }
                 // The Vela look takes the palette; another OpenFreeMap look keeps its own and
                 // takes only the look-independent passes.
                 when {
@@ -6145,6 +6209,8 @@ fun VelaMapView(
             // route/markers would otherwise hold the camera. Force a move to the user, once per tap.
             recenterTick != lastRecenterTick -> {
                 lastRecenterTick = recenterTick
+                userPannedHand[0] = false
+                browsePanDropped[0] = false
                 val t = myLocation ?: cameraTarget
                 if (t != null) {
                     lastCameraTarget = t
@@ -6462,7 +6528,7 @@ fun VelaMapView(
                     // zoom stays and the map moves only as far as the pin needs to be seen.
                     val pinTap = resultCam.takeTap(target, android.os.SystemClock.uptimeMillis())
                         ?.takeIf { cameraTargetZoom == null && !app.vela.ui.ResultTapZoom.on.value }
-                    if (cameraTarget == null && prev != null && target.distanceTo(prev) < 40.0) {
+                    if (cameraTarget == null && (userPannedHand[0] || (prev != null && target.distanceTo(prev) < 40.0))) {
                         lastCameraTarget = target
                     } else if (pinTap != null) {
                         lastCameraTarget = target
@@ -6505,8 +6571,8 @@ fun VelaMapView(
             val classic = app.vela.ui.MapColors.classic()
             val land = when {
                 amoled || satelliteOn -> 0xFF000000
-                darkTheme -> if (classic) 0xFF2B2F36 else if (app.vela.ui.MapColors.contrast()) 0xFF293A4C else 0xFF162640
-                else -> if (classic) 0xFFF2F1EE else 0xFFF8F7F7
+                darkTheme -> if (classic) 0xFF2B2F36 else if (app.vela.ui.MapColors.contrast()) 0xFF293A4C else 0xFF19283E
+                else -> if (classic) 0xFFF2F1EE else 0xFFF5F3F3
             }
             if (a > 0f) drawRect(androidx.compose.ui.graphics.Color(land), alpha = a)
         },
@@ -6696,7 +6762,7 @@ private fun ensureLayers(style: Style, painted: Boolean) {
                 .withProperties(
                     PropertyFactory.iconImage("vela-poi-parking"),
                     PropertyFactory.iconSize(0.8f),
-                    PropertyFactory.symbolSortKey(Expression.get("rank")),
+                    PropertyFactory.symbolSortKey(SymbolSort.byRank()),
                     PropertyFactory.visibility(Property.NONE),
                 )
             park.minZoom = 15f
@@ -7033,77 +7099,72 @@ private fun ensureLayers(style: Style, painted: Boolean) {
         // 30 fps at the browse zoom; 18 -> 43 and 51. Hiding the layer entirely gave 51 and 60, so
         // this layer was the single biggest cost there. Sparse point sources keep 12.
         style.addSource(GeoJsonSource(AMBIENT_SRC, GeoJsonOptions().withMaxZoom(18)))
+        val ambientMinZ = (AmbientDials.minZoom().toFloat() - 0.4f).coerceAtLeast(10f)
+        val ambientFade = ZoomFades.rise(ambientMinZ, 1f, 0.5f)
+        val ambientDotFade = ZoomFades.rise(ambientMinZ, 0.92f, 0.5f)
         style.addLayerBelow(
-            SymbolLayer(AMBIENT_LAYER, AMBIENT_SRC).withProperties(
-                PropertyFactory.iconImage(Expression.get("icon")),
-                // Data-driven size by prominence: low-signal dots ~0.78, anchor stores (Safeway ~7,
-                // malls ~9) up to ~1.3 — bigger + more legible, Google-style, at zero per-frame CPU.
-                PropertyFactory.iconSize(
-                    Expression.interpolate(
-                        Expression.linear(), Expression.get("prominence"),
-                        Expression.stop(0.0, 0.78f), Expression.stop(8.0, 1.3f),
+            SymbolLayer(AMBIENT_LAYER, AMBIENT_SRC).apply {
+                setMinZoom(ambientMinZ)
+                setProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    // Data-driven size by prominence: low-signal dots ~0.78, anchor stores (Safeway ~7,
+                    // malls ~9) up to ~1.3 - bigger + more legible, Google-style, at zero per-frame CPU.
+                    PropertyFactory.iconSize(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.get("prominence"),
+                            Expression.stop(0.0, 0.78f), Expression.stop(8.0, 1.3f),
+                        ),
                     ),
-                ),
-                // DECLUTTER like Google: let the dots collide (hide when they'd overlap) instead of
-                // stacking. allowOverlap+ignorePlacement were TRUE, so every ambient POI drew on top
-                // of its neighbors — a pile at tight zooms. Collision + padding spaces them; more
-                // appear as you zoom in. (Sorted by rank so the prominent ones win the slot.)
-                // Collide below z17; from z17 (a strip of shops fills the screen) every Google pin
-                // draws. In Both mode the open layers sit above this one and claim placement
-                // first, so Google's extras for the shops the open layer thinned were losing the
-                // collision to the open icons and labels beside them and never appeared (device,
-                // 2026-09-15). Google's own map shows every pin at these zooms.
-                PropertyFactory.iconAllowOverlap(
-                    Expression.step(Expression.zoom(), Expression.literal(false), Expression.stop(17f, Expression.literal(true))),
-                ),
-                PropertyFactory.iconIgnorePlacement(false),
-                PropertyFactory.iconPadding(1.5f),
-                PropertyFactory.symbolSortKey(Expression.get("sort")),
-                // LABEL DENSITY copies Google (user 2026-07-14): at browse zooms Google names only
-                // the prominent places and lets the rest be bare icons/dots, with more named as you
-                // close in - and even at z17 a chunk stays icon-only (A/B'd against the gmaps app on
-                // the same downtown frame: ~7 named at z15, ~13 + bare dots at z17). Tiered by
-                // zoom x prominence; thresholds map through ambientProminence (ln(reviews+1) x rating
-                // factor): 6.0 ~ 400+ reviews, 5.0 ~ 120+, 3.0 ~ 20+. (7.0 was tried and named ZERO
-                // downtown - the anchors mostly sit 6-7.) This is ALSO a frame win in
-                // dense areas - every label is collision work with four candidate anchors, and an
-                // EMPTY textField skips label placement entirely (a textOpacity of 0 would still
-                // place and collide it, paying the cost invisibly).
-                PropertyFactory.textField(ambientLabelField(app.vela.ui.MapPoiPrefs.namesSooner.intValue)),
-                PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
-                PropertyFactory.textSize(
-                    Expression.interpolate(
-                        Expression.linear(), Expression.get("prominence"),
-                        Expression.stop(0.0, 11f), Expression.stop(8.0, 14f),
+                    PropertyFactory.iconOpacity(ambientFade),
+                    // DECLUTTER like Google: let the dots collide (hide when they'd overlap) instead of
+                    // stacking. allowOverlap+ignorePlacement were TRUE, so every ambient POI drew on top
+                    // of its neighbors - a pile at tight zooms. Collision + padding spaces them; more
+                    // appear as you zoom in. (Sorted by rank so the prominent ones win the slot.)
+                    // Collide below z17; from z17 (a strip of shops fills the screen) every Google pin
+                    // draws. In Both mode the open layers sit above this one and claim placement
+                    // first, so Google's extras for the shops the open layer thinned were losing the
+                    // collision to the open icons and labels beside them and never appeared (device,
+                    // 2026-09-15). Google's own map shows every pin at these zooms.
+                    PropertyFactory.iconAllowOverlap(
+                        Expression.step(Expression.zoom(), Expression.literal(false), Expression.stop(17f, Expression.literal(true))),
                     ),
-                ),
-                // Google-style label placement. PREFER just to the LEFT of the icon; when that would
-                // collide with a neighbor, FALL BACK to sitting UNDER the icon — text-variable-anchor
-                // picks the first anchor (right = text left of point, top = text below point) that fits,
-                // and hides the label (textOptional) only if neither does. The radial offset is the
-                // center→text-edge gap in ems; 1.4 sits the label right up against the dot (was 2.7 → 2.0 →
-                // 1.4 across "too far" reports) while still clearing it. justify=auto so the left form
-                // right-justifies and the under form centers. (Tune from a device glance if it crowds the dot.)
-                // Four anchor slots (left of the icon, right of it, below, above) instead of the
-                // old two — with only left/below to try, a crowded block DROPPED labels (or let
-                // one sit on a neighbor's dot) when both slots were taken; a third/fourth side
-                // usually still fits. Icons still collide by design; this only helps the labels
-                // of the icons that DO render find a clear side (user 2026-07-10).
-                PropertyFactory.textVariableAnchor(
-                    arrayOf(
-                        Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_LEFT,
-                        Property.TEXT_ANCHOR_TOP, Property.TEXT_ANCHOR_BOTTOM,
+                    PropertyFactory.iconIgnorePlacement(false),
+                    PropertyFactory.iconPadding(1.5f),
+                    PropertyFactory.symbolSortKey(Expression.get("sort")),
+                    // LABEL DENSITY copies Google (user 2026-07-14): at browse zooms Google names only
+                    // the prominent places and lets the rest be bare icons/dots, with more named as you
+                    // close in - and even at z17 a chunk stays icon-only (A/B'd against the gmaps app on
+                    // the same downtown frame: ~7 named at z15, ~13 + bare dots at z17). Tiered by
+                    // zoom x prominence; thresholds map through ambientProminence (ln(reviews+1) x rating
+                    // factor): 6.0 ~ 400+ reviews, 5.0 ~ 120+, 3.0 ~ 20+. (7.0 was tried and named ZERO
+                    // downtown - the anchors mostly sit 6-7.) This is ALSO a frame win in
+                    // dense areas - every label is collision work with candidate anchors, and an
+                    // EMPTY textField skips label placement entirely (a textOpacity of 0 would still
+                    // place and collide it, paying the cost invisibly).
+                    PropertyFactory.textField(ambientLabelField(app.vela.ui.MapPoiPrefs.namesSooner.intValue)),
+                    PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+                    PropertyFactory.textSize(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.get("prominence"),
+                            Expression.stop(0.0, 11f), Expression.stop(8.0, 14f),
+                        ),
                     ),
-                ),
-                PropertyFactory.textRadialOffset(1.4f),
-                PropertyFactory.textJustify(Property.TEXT_JUSTIFY_AUTO),
-                PropertyFactory.textMaxWidth(7f),
-                PropertyFactory.textOptional(true),
-                PropertyFactory.textAllowOverlap(false),
-                PropertyFactory.textColor("#3C4043"),
-                PropertyFactory.textHaloColor("#FFFFFF"),
-                PropertyFactory.textHaloWidth(0.9f),
-            ),
+                    PropertyFactory.textOpacity(ambientFade),
+                    // Two anchor slots (left of icon, below icon), matching vela-places: halves
+                    // symbol collision candidates during active zooming and panning.
+                    PropertyFactory.textVariableAnchor(
+                        arrayOf(Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_TOP),
+                    ),
+                    PropertyFactory.textRadialOffset(1.4f),
+                    PropertyFactory.textJustify(Property.TEXT_JUSTIFY_AUTO),
+                    PropertyFactory.textMaxWidth(7f),
+                    PropertyFactory.textOptional(true),
+                    PropertyFactory.textAllowOverlap(false),
+                    PropertyFactory.textColor("#3C4043"),
+                    PropertyFactory.textHaloColor("#FFFFFF"),
+                    PropertyFactory.textHaloWidth(0.9f),
+                )
+            },
             MARKERS_LAYER,
         )
         // The DOT TIER, Google-style: every ambient place also draws as a small category-
@@ -7119,18 +7180,22 @@ private fun ensureLayers(style: Style, painted: Boolean) {
         // line, which is under every label, each label's halo covers its dot instead (user
         // 2026-09-14, "small dots should never cover a large POI text or icon").
         style.place(
-            CircleLayer(AMBIENT_DOT_LAYER, AMBIENT_SRC).withProperties(
-                PropertyFactory.circleColor(Expression.toColor(Expression.get("dotColor"))),
-                PropertyFactory.circleRadius(
-                    Expression.interpolate(
-                        Expression.linear(), Expression.get("prominence"),
-                        Expression.stop(0.0, 2.6f), Expression.stop(8.0, 4.2f),
+            CircleLayer(AMBIENT_DOT_LAYER, AMBIENT_SRC).apply {
+                setMinZoom(ambientMinZ)
+                setProperties(
+                    PropertyFactory.circleColor(Expression.toColor(Expression.get("dotColor"))),
+                    PropertyFactory.circleRadius(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.get("prominence"),
+                            Expression.stop(0.0, 2.6f), Expression.stop(8.0, 4.2f),
+                        ),
                     ),
-                ),
-                PropertyFactory.circleStrokeWidth(1.2f),
-                PropertyFactory.circleStrokeColor("#FFFFFF"),
-                PropertyFactory.circleOpacity(0.92f),
-            ),
+                    PropertyFactory.circleStrokeWidth(1.2f),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleOpacity(ambientDotFade),
+                    PropertyFactory.circleStrokeOpacity(ambientDotFade),
+                )
+            },
             MapLayerOrder.ambientDots(StyleStack(style)),
         )
     }
@@ -7174,9 +7239,10 @@ private fun ensureLayers(style: Style, painted: Boolean) {
                 // Zoom-scaled so they read at nav zoom (~16-17.5) and grow as you zoom in — the flat 0.55
                 // was too small to spot, especially tilted in nav (user 2026-07-06 wanted them bigger).
                 PropertyFactory.iconSize(controlsSize),
+                PropertyFactory.iconOpacity(ZoomFades.rise(16f)),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
-PropertyFactory.iconPadding(2f),
+                PropertyFactory.iconPadding(2f),
                 PropertyFactory.iconOffset(
                     Expression.switchCase(
                         Expression.has(CONTROL_NUDGE_PROP), Expression.literal(arrayOf(-12f, 12f)),
@@ -7243,6 +7309,7 @@ PropertyFactory.iconPadding(2f),
                 setProperties(
                     PropertyFactory.iconImage(FLOCK_IMG),
                     PropertyFactory.iconSize(flockSize),
+                    PropertyFactory.iconOpacity(ZoomFades.rise(11f)),
                     PropertyFactory.iconOffset(
                         Expression.switchCase(
                             Expression.has(FLOCK_NUDGE_PROP), Expression.literal(arrayOf(11f, -11f)),
@@ -7272,6 +7339,7 @@ PropertyFactory.iconPadding(2f),
                 setProperties(
                     PropertyFactory.iconImage(FLOCK_IMG),
                     PropertyFactory.iconSize(flockSize),
+                    PropertyFactory.iconOpacity(ZoomFades.rise(FLOCK_DETAIL_ZOOM)),
                     PropertyFactory.iconOffset(
                         Expression.switchCase(
                             Expression.has(FLOCK_NUDGE_PROP), Expression.literal(arrayOf(11f, -11f)),
@@ -7297,6 +7365,7 @@ PropertyFactory.iconPadding(2f),
                 setProperties(
                     PropertyFactory.iconImage(FLOCK_DIR_IMG),
                     PropertyFactory.iconSize(flockSize),
+                    PropertyFactory.iconOpacity(ZoomFades.rise(FLOCK_DETAIL_ZOOM)),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true),
                     PropertyFactory.iconRotate(Expression.get(FLOCK_DIR_PROP)),
@@ -7326,6 +7395,7 @@ PropertyFactory.iconPadding(2f),
             setProperties(
                 PropertyFactory.iconImage(SPEEDCAM_IMG),
                 PropertyFactory.iconSize(camSize),
+                PropertyFactory.iconOpacity(ZoomFades.rise(11f)),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(false),
                 PropertyFactory.iconPadding(2f),
@@ -7520,6 +7590,9 @@ private fun ensureHillshade(style: Style) {
     if (style.getSource(DEM_SRC) == null) {
         val tiles = TileSet("2.2.0", TERRARIUM_TILES)
         tiles.encoding = "terrarium" // else MapLibre decodes the elevation as mapbox-RGB → garbage
+        // Terrain relief is broad overview context; capping at z13 lets MapLibre overzoom the
+        // cached DEM tiles cleanly instead of downloading and decoding new 256px PNGs at z14-15.
+        tiles.maxZoom = 13f
         style.addSource(RasterDemSource(DEM_SRC, tiles, 256))
     }
     if (style.getLayer(HILLSHADE_LAYER) == null) {
@@ -9862,6 +9935,7 @@ private fun buildingOpacity(overlay: Boolean): Expression = when {
         Expression.linear(), Expression.zoom(),
         Expression.stop(BUILDING_FADE_FROM, 0f), Expression.stop(BUILDING_MIN_ZOOM, 1f),
     )
+    ZoomFades.on() -> ZoomFades.rise(BUILDING_MIN_ZOOM)
     else -> Expression.literal(1f)
 }
 
@@ -10024,11 +10098,28 @@ private fun widenStreets(style: StyleLayers) {
  *  edge #969fb0, freeway #7c8ba7 / #54638b in Google's); by night every road gets a near-black
  *  edge. The modern palettes used to draw casings in the land color, so roads had no edge and the
  *  two halves of a divided road ran together. Dial `roadEdge` 0 turns it off. */
-private val EDGE_MOTORWAY = listOf("road_motorway_casing", "road_motorway_link_casing", "bridge_motorway_casing", "bridge_motorway_link_casing")
-private val EDGE_STREET = listOf("road_trunk_primary_casing", "bridge_trunk_primary_casing",
-    "road_secondary_tertiary_casing", "bridge_secondary_tertiary_casing",
-    "road_minor_casing", "road_link_casing", "bridge_street_casing", "bridge_link_casing")
-private val EDGE_SERVICE = listOf("road_service_track_casing", "bridge_service_track_casing")
+private val EDGE_MOTORWAY = listOf(
+    "road_motorway_casing", "road_motorway_link_casing",
+    "bridge_motorway_casing", "bridge_motorway_link_casing",
+    "tunnel_motorway_casing", "tunnel_motorway_link_casing",
+)
+private val EDGE_PRIMARY = listOf(
+    "road_trunk_primary_casing", "bridge_trunk_primary_casing", "tunnel_trunk_primary_casing",
+)
+private val EDGE_STREET = listOf(
+    "road_secondary_tertiary_casing", "bridge_secondary_tertiary_casing", "tunnel_secondary_tertiary_casing",
+    "road_minor_casing", "road_link_casing", "bridge_street_casing", "bridge_link_casing",
+    "tunnel_street_casing", "tunnel_link_casing",
+)
+private val EDGE_SERVICE = listOf(
+    "road_service_track_casing", "bridge_service_track_casing", "tunnel_service_track_casing",
+)
+
+private val BASE_RAIL_LAYERS = listOf(
+    "road_major_rail", "road_transit_rail",
+    "bridge_major_rail", "bridge_transit_rail",
+    "tunnel_major_rail", "tunnel_transit_rail",
+)
 
 private fun roadEdgesOn() = app.vela.ui.AppTune.value("roadEdge", 1.0) > 0.0
 
@@ -10036,51 +10127,36 @@ private fun applyRoadEdges(style: StyleLayers, dark: Boolean) {
     if (!roadEdgesOn()) return
     fun paint(ids: List<String>, color: String) = ids.forEach { style.getLayer(it)?.setProperties(PropertyFactory.lineColor(color)) }
     if (dark) {
-        paint(EDGE_MOTORWAY + EDGE_STREET + EDGE_SERVICE, "#07090e")
+        paint(EDGE_MOTORWAY + EDGE_PRIMARY + EDGE_STREET + EDGE_SERVICE, "#111c2d")
     } else {
-        paint(EDGE_MOTORWAY, "#5e75a0")   // fill #8aa4c0
-        paint(EDGE_STREET, "#94a1af")     // fill #aab9c9
-        paint(EDGE_SERVICE, "#8593a2")    // fill #9bacbc
+        paint(EDGE_MOTORWAY, "#839ab8")   // fill #9eb4d2
+        paint(EDGE_PRIMARY, "#93a6c1")    // fill #abbcd6
+        paint(EDGE_STREET, "#c7d0d7")     // fill #d8e0e7
+        paint(EDGE_SERVICE, "#c0cad4")    // fill #cfd9e3
     }
 }
 
 /** The per-theme colors of Vela's own symbol and dot layers, on every look. */
 private fun applyVelaLayerColors(style: StyleLayers, dark: Boolean, amoled: Boolean) {
-    // Ambient Google-POI labels match the ICON's category color, Google-style: saturated in light,
-    // pastel tints in dark (see PoiIcons.labelColor). Search-result pins stay plain (Google does too).
-    (style.getLayer(AMBIENT_LAYER) as? SymbolLayer)?.setProperties(
-        PropertyFactory.textColor(PoiIcons.ambientLabelColor(dark || amoled)),
-        PropertyFactory.textHaloColor(if (amoled) "#000000" else if (dark) "#11161C" else "#FFFFFF"),
-    )
-    style.layers.filter { it.id.startsWith("vela-places-") }.forEach { l ->
-        (l as? SymbolLayer)?.setProperties(
-            PropertyFactory.textColor(PoiIcons.ambientLabelColor(dark || amoled)),
-            PropertyFactory.textHaloColor(if (amoled) "#000000" else if (dark) "#11161C" else "#FFFFFF"),
-        )
-        (l as? CircleLayer)?.setProperties(
-            PropertyFactory.circleStrokeColor(if (amoled) "#000000" else if (dark) "#162640" else "#f8f7f7"),
-        )
+    val night = dark || amoled
+    val halo = if (amoled) "#000000" else if (dark) MODERN_DARK.halo else "#FFFFFF"
+    val land = if (dark) MODERN_DARK.land else "#f5f3f3"
+    val ambient = PropertyFactory.textColor(PoiIcons.ambientLabelColor(night))
+    fun SymbolLayer.ink(color: org.maplibre.android.style.layers.PropertyValue<*>) =
+        setProperties(color, PropertyFactory.textHaloColor(halo))
+
+    (style.getLayer(AMBIENT_LAYER) as? SymbolLayer)?.ink(ambient)
+    for (layer in style.layers) if (layer.id.startsWith("vela-places-")) {
+        when (layer) {
+            is SymbolLayer -> layer.ink(ambient)
+            is CircleLayer -> layer.setProperties(PropertyFactory.circleStrokeColor(if (amoled) "#000000" else land))
+        }
     }
-    // Canonical GTFS stop names take the TRANSIT category color per theme - blue in light,
-    // its pastel tint in dark, the same grammar every POI label follows. The creation-time
-    // colors in ensureLayers were hardcoded for dark (no theme there) and read as gray with
-    // a navy halo on the light map (issue #71 follow-up, 2026-07-14).
-    listOf(TRANSIT_STOPS_LAYER, OSM_STATIONS_LAYER).forEach { id ->
-        (style.getLayer(id) as? SymbolLayer)?.setProperties(
-            PropertyFactory.textColor(PoiIcons.labelColorFor("transit", dark || amoled)),
-            PropertyFactory.textHaloColor(if (amoled) "#000000" else if (dark) "#11161C" else "#FFFFFF"),
-        )
+    for (id in listOf(TRANSIT_STOPS_LAYER, OSM_STATIONS_LAYER)) {
+        (style.getLayer(id) as? SymbolLayer)?.ink(PropertyFactory.textColor(PoiIcons.labelColorFor("transit", night)))
     }
-    // Search-result labels stay NEUTRAL ink - Google doesn't category-tint result labels the
-    // way it tints ambient POI labels (the red pin is the result signal, not the text color).
-    (style.getLayer(MARKERS_LAYER) as? SymbolLayer)?.setProperties(
-        PropertyFactory.textColor(if (dark || amoled) "#E8EAED" else "#3C4043"),
-        PropertyFactory.textHaloColor(if (amoled) "#000000" else if (dark) "#11161C" else "#FFFFFF"),
-    )
-    // The mini-dot tier wears a land-colored ring so dots read as crisp beads per theme.
-    (style.getLayer(AMBIENT_DOT_LAYER) as? CircleLayer)?.setProperties(
-        PropertyFactory.circleStrokeColor(if (dark) "#162640" else "#f8f7f7"),
-    )
+    (style.getLayer(MARKERS_LAYER) as? SymbolLayer)?.ink(PropertyFactory.textColor(if (night) "#E8EAED" else "#3C4043"))
+    (style.getLayer(AMBIENT_DOT_LAYER) as? CircleLayer)?.setProperties(PropertyFactory.circleStrokeColor(land))
 }
 
 /** A creek's or river's name along its line breaks the line under it: an opaque halo wider than a
@@ -10092,24 +10168,34 @@ private const val WATERWAY_LABEL_HALO_PX = 3f
 private const val WATERWAY_LABEL_SPACING_EM = 0.08f
 
 private fun applyWaterLabels(style: StyleLayers, dark: Boolean) {
-    val l = style.getLayer("waterway_line_label") as? SymbolLayer ?: return
-    l.setProperties(PropertyFactory.textHaloWidth(WATERWAY_LABEL_HALO_PX), PropertyFactory.textLetterSpacing(WATERWAY_LABEL_SPACING_EM))
-    if (!dark) l.setProperties(PropertyFactory.textHaloColor("#ffffff"))
+    val waterInk = if (dark) "#8ab4f8" else "#1967d2"
+    (style.getLayer("waterway_line_label") as? SymbolLayer)?.setProperties(
+        PropertyFactory.textColor(waterInk),
+        PropertyFactory.textHaloWidth(WATERWAY_LABEL_HALO_PX),
+        PropertyFactory.textLetterSpacing(WATERWAY_LABEL_SPACING_EM),
+    )
+    listOf("water_name_point_label", "water_name_line_label").forEach { id ->
+        (style.getLayer(id) as? SymbolLayer)?.setProperties(PropertyFactory.textColor(waterInk))
+    }
+    if (!dark) {
+        listOf("waterway_line_label", "water_name_point_label", "water_name_line_label").forEach { id ->
+            (style.getLayer(id) as? SymbolLayer)?.setProperties(PropertyFactory.textHaloColor("#ffffff"))
+        }
+    }
 }
 
 internal fun applyMapTheme(style: StyleLayers, dark: Boolean, amoled: Boolean = false) {
     val basemapSource = basemapSrc(style) ?: return
-    // Two compiled color sets, picked in Settings -> Appearance (MapColors): "modern" is the
-    // Google-app pixel-sampled palette, "classic" the archived pre-sample look (SPEC 6.2md).
+    // Settings > Appearance > Map colors (SPEC 6.2).
     val classic = app.vela.ui.MapColors.classic()
     val contrast = app.vela.ui.MapColors.contrast()
     when {
-        amoled -> applyAmoled(style)
+        amoled -> style.applyPalette(AMOLED)
         dark && classic -> applyClassicDark(style)
-        dark && contrast -> applyDark(style, CONTRAST_DARK)
-        dark -> applyDark(style)
+        dark && contrast -> style.applyPalette(CONTRAST_DARK)
+        dark -> style.applyPalette(MODERN_DARK)
         classic -> applyClassicLight(style)
-        else -> applyLight(style) // Contrast by day draws as Modern
+        else -> style.applyPalette(MODERN_LIGHT) // Contrast by day draws as Modern
     }
     applyWaterLabels(style, dark || amoled)
     widenStreets(style)
@@ -10190,6 +10276,7 @@ internal fun applyMapTheme(style: StyleLayers, dark: Boolean, amoled: Boolean = 
     )
     syncOnewayTwins(style)
     applyBuildingFloor(style)
+    ZoomFades.apply(style)
 }
 
 /** Known-fragile GPU stacks start in compatibility (TextureView) rendering from the FIRST
@@ -10252,116 +10339,31 @@ private fun applyBuilding3dGeometry(style: StyleLayers) {
     )
 }
 
-internal fun applyLight(style: StyleLayers) {
-    // Road-name labels get a wide white halo so they stay readable over the dotted walk
-    // line / route line beneath them (dark path does the same; see the symbol pass there),
-    // and the BOLD font stack - Google boldens street names on the map (user 2026-07-11).
-    listOf("highway-name-path", "highway-name-minor", "highway-name-major").forEach {
-        style.getLayer(it)?.setProperties(
-            PropertyFactory.textField(roadLabelTextField()), // romanize for a Latin-script UI (issue #184)
-            PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-            PropertyFactory.textHaloColor("#ffffff"),
-            PropertyFactory.textHaloWidth(1.9f),
-        )
-    }
-    // Google-Maps light palette: clean white road fills on a light-gray land, with
-    // every casing faded DOWN the hierarchy until minor-road casing == the land, so
-    // streets are crisp white lines with NO outline (the outlines were exactly what
-    // made it look un-Google). Soft-yellow motorways, neutralized landuse (no tan
-    // residential/commercial blobs), subtle buildings. Tuned live in a MapLibre GL
-    // JS harness against Google for reference.
-    // PIXEL-SAMPLED from Google Maps (the app) on the P9 in light mode, 2026-07-11:
-    // land #f8f7f7, roads ONE blue-gray fill #aab9c9 (streets AND arterials; no casing),
-    // driveways/service #9bacbc, motorway #8aa4c0, buildings #e8e9ed (outline #d6d9e6),
-    // vegetation #d3f8e1, water #90daee, commercial cream #fdf9ef, trails #7fcdb0.
-    val land = "#f8f7f7"
-    style.getLayer("background")?.setProperties(PropertyFactory.backgroundColor(land))
-    style.getLayer("water")?.setProperties(PropertyFactory.fillColor("#90daee")) // Google Maps light water (verbatim)
-    style.getLayer("park")?.setProperties(PropertyFactory.fillColor("#d3f8e1"), PropertyFactory.fillOpacity(1f))
-    style.getLayer("landcover_grass")?.setProperties(PropertyFactory.fillColor("#d3f8e1"), PropertyFactory.fillOpacity(1f))
-    style.getLayer("landcover_wood")?.setProperties(PropertyFactory.fillColor("#d3f8e1"), PropertyFactory.fillOpacity(1f))
-    // Buildings (OSM footprints, already in the Liberty tiles — no key/data needed).
-    // The old #e2e3e6 was a hair off the #e8eaed land, so they were ~invisible; give
-    // them a touch more gray + a subtle outline so they read like Google's at z15+.
-    style.getLayer("building")?.setProperties(
-        PropertyFactory.fillColor("#e8e9ed"),
-        PropertyFactory.fillOutlineColor("#d6d9e6"),
-    )
-    // Show footprints from neighborhood zoom (Liberty hid them until ~z16-17, so
-    // residential houses only appeared when zoomed way in; Google shows them earlier).
-    // The bundled `building` FILL layer is minzoom 13 / maxzoom 14, and MapLibre `maxzoom`
-    // is EXCLUSIVE — so `setMinZoom(14f)` alone collapsed its range to empty (14 ≤ z < 14)
-    // and the crisp flat footprints NEVER painted (only the faint building-3d extrusion
-    // showed → the "sparse residential" look). Re-open the top with setMaxZoom so the flat
-    // fill+outline draws from z14 up (overzoomed z14 tiles fill z15+).
-    style.getLayer("building")?.setMinZoom(16f) // Google-like: footprints only when zoomed in close (~250ft scale), not at neighborhood zoom
-    style.getLayer("building")?.setMaxZoom(24f)
-    style.getLayer("building-3d")?.setProperties(
-        PropertyFactory.fillExtrusionColor("#e8e9ed"),
-        PropertyFactory.fillExtrusionOpacity(1f),
-    )
-    applyBuilding3dGeometry(style)
-    // Neutralize the tan/yellow landuse fills (residential/commercial/school/…) into
-    // the land — Google keeps these flat, not colored blobs.
-    // pitch/track keep their OWN color (the sports-field accent set beside the vela-pitch
-    // twin below) - the neutralize loop covered them and hid the tint (found at a park with
-    // ball courts, 2026-07-11).
-    val greens = setOf("park", "landcover_grass", "landcover_wood", "landuse_pitch", "landuse_track")
-    style.layers.forEach { layer ->
-        if (layer is FillLayer && layer.id !in greens &&
-            (layer.id.startsWith("landuse") || layer.id.startsWith("landcover"))
-        ) {
-            layer.setProperties(PropertyFactory.fillColor(land))
-        }
-    }
-    // Liberty fills wetlands with a fern-hatch pattern and pedestrian plazas with a
-    // dotted one — Google shows both flat. Clear the pattern so the flat fill shows.
-    style.getLayer("vela-wetland")?.setProperties(PropertyFactory.fillColor("#d3f8e1"), PropertyFactory.fillOpacity(1f))
-    style.getLayer("vela-plaza")?.setProperties(PropertyFactory.fillColor("#dbe0e8")) // pedestrian/parking surface, sampled
-    style.getLayer("vela-commercial")?.setProperties(PropertyFactory.fillColor("#fdf9ef"), PropertyFactory.fillOpacity(1f)) // cream, sampled
-    // Sports fields: P9-sampled #a9eac2 (Toomey Field + the tennis center both read it).
-    style.getLayer("vela-pitch")?.setProperties(PropertyFactory.fillColor("#a9eac2"), PropertyFactory.fillOpacity(1f))
-    listOf("landuse_pitch", "landuse_track").forEach { // Liberty's own pitch layers sit ABOVE the twin and covered it
-        style.getLayer(it)?.setProperties(PropertyFactory.fillColor("#a9eac2"), PropertyFactory.fillOpacity(1f))
-    }
-    // Institutional campuses (schools/universities) wear a warm pale gray distinct from
-    // the city land in the Google app (#f0eded, P9-sampled at UC Davis 2026-07-11).
-    style.getLayer("landuse_school")?.setProperties(PropertyFactory.fillColor("#f0eded"), PropertyFactory.fillOpacity(1f))
-    style.getLayer("vela-trails")?.setProperties(PropertyFactory.lineColor("#7fcdb0")) // sampled
-    style.getLayer("vela-bikeroutes")?.setProperties(PropertyFactory.lineColor("#007b8b")) // Google's bike teal (light)
-    // Roads: the app uses ONE blue-gray fill for streets and arterials alike, a deeper
-    // blue for motorways, a darker tier for driveways, and NO visible casings (they
-    // fade into the land, same rule as dark). All sampled.
-    listOf("road_motorway", "road_motorway_link", "bridge_motorway", "bridge_motorway_link").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#8aa4c0"))
-    }
-    listOf("road_trunk_primary", "bridge_trunk_primary",
-        "road_secondary_tertiary", "bridge_secondary_tertiary",
-        "road_minor", "road_link", "bridge_street", "bridge_link").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#aab9c9"))
-    }
-    listOf("road_service_track", "bridge_service_track").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#9bacbc"))
-    }
-    listOf("road_motorway_casing", "road_motorway_link_casing", "bridge_motorway_casing", "bridge_motorway_link_casing",
-        "road_trunk_primary_casing", "bridge_trunk_primary_casing",
-        "road_secondary_tertiary_casing", "bridge_secondary_tertiary_casing",
-        "road_minor_casing", "road_link_casing", "road_service_track_casing",
-        "bridge_street_casing", "bridge_link_casing", "bridge_service_track_casing").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(land))
-    }
-    // Terrain relief: a soft warm-gray shadow, subtle so hills read as depth, not dirt.
-    style.getLayer(HILLSHADE_LAYER)?.setProperties(
-        PropertyFactory.hillshadeExaggeration(0.32f),
-        PropertyFactory.hillshadeShadowColor(arrayOf("#6b7280")),
-        PropertyFactory.hillshadeHighlightColor(arrayOf("#ffffff")),
-        PropertyFactory.hillshadeAccentColor("#9aa0a6"),
-    )
+private fun districtSize() = Expression.interpolate(
+    Expression.linear(), Expression.zoom(),
+    Expression.stop(8, 9.5f), Expression.stop(10, 11f),
+    Expression.stop(12, 12.5f), Expression.stop(14, 13f),
+)
+
+private fun StyleLayers.paintRoads(
+    land: String, minor: String, service: String, major: String, motorway: String, rail: String,
+    tunnelMinor: String = minor, tunnelMajor: String = major, tunnelMotorway: String = motorway,
+) {
+    fun paint(id: String, color: String) { getLayer(id)?.setProperties(PropertyFactory.lineColor(color)) }
+    fun roads(color: String, vararg ids: String) { for (id in ids) paint(id, color) }
+
+    roads(minor, "road_minor", "road_secondary_tertiary", "road_link", "bridge_street", "bridge_secondary_tertiary", "bridge_link")
+    roads(tunnelMinor, "tunnel_minor", "tunnel_secondary_tertiary", "tunnel_link")
+    roads(service, "road_service_track", "bridge_service_track", "tunnel_service_track")
+    roads(major, "road_trunk_primary", "bridge_trunk_primary")
+    paint("tunnel_trunk_primary", tunnelMajor)
+    roads(motorway, "road_motorway", "road_motorway_link", "bridge_motorway", "bridge_motorway_link")
+    roads(tunnelMotorway, "tunnel_motorway", "tunnel_motorway_link")
+    for (id in EDGE_MOTORWAY + EDGE_PRIMARY + EDGE_STREET + EDGE_SERVICE) paint(id, land)
+    for (id in BASE_RAIL_LAYERS) paint(id, rail)
 }
 
-/** Google-Maps-dark-ish palette applied over the OpenMapTiles layers. */
-/** The colors one night palette needs; [applyDark] paints Liberty with them. */
-internal class DarkPalette(
+private class MapPalette(
     val land: String, val water: String, val green: String, val pitch: String,
     val minor: String, val service: String, val major: String, val motorway: String,
     val building: String, val buildingLine: String,
@@ -10370,23 +10372,16 @@ internal class DarkPalette(
     val hillShadow: String, val hillHighlight: String, val hillExaggeration: Float,
 )
 
-/** Modern dark: every value pixel-sampled from the Google app on a Pixel 9, 2026-07-11 (land
- *  #162640, water #000d2a, vegetation #0d3847, buildings #1c3b69 with a #2e3d6d edge, minor roads
- *  #3d5a77, service roads a darker #2a4056, arterials and motorways #476789). */
-internal val MODERN_DARK = DarkPalette(
-    land = "#162640", water = "#000d2a", green = "#0d3847", pitch = "#0d4956",
-    minor = "#3d5a77", service = "#2a4056", major = "#476789", motorway = "#476789",
-    building = "#1c3b69", buildingLine = "#2e3d6d",
-    other = "#2a3546", commercial = "#1c2638", plaza = "#2a3546",
-    label = "#c3cad6", halo = "#1a2230", trails = "#167055", bike = "#1f8f9c",
-    hillShadow = "#0a1018", hillHighlight = "#3a4a68", hillExaggeration = 0.45f,
+private val MODERN_DARK = MapPalette(
+    land = "#19283e", water = "#030e2d", green = "#124854", pitch = "#155460",
+    minor = "#3c465e", service = "#2c384e", major = "#485773", motorway = "#536685",
+    building = "#21314d", buildingLine = "#2e3f60",
+    other = "#1e2d44", commercial = "#1d2b41", plaza = "#1f2e46",
+    label = "#d2d8e0", halo = "#142033", trails = "#186b66", bike = "#22919e",
+    hillShadow = "#0b1424", hillHighlight = "#354764", hillExaggeration = 0.42f,
 )
 
-/** Contrast dark (Map colors > Contrast): cool slate land, slate-blue buildings a few steps
- *  lighter, warm tan streets, a light motorway and white labels, so the road network reads at a
- *  glance from a mount. Set against a street-map night style on the Davis fixture at z12.5 and
- *  z15.5 (land #293a4c, buildings #445976, labels near white), with Vela's own greens and water. */
-internal val CONTRAST_DARK = DarkPalette(
+private val CONTRAST_DARK = MapPalette(
     land = "#293a4c", water = "#1d2a3a", green = "#22413f", pitch = "#255250",
     minor = "#7e7a60", service = "#5e5f55", major = "#a39d7c", motorway = "#9db1cb",
     building = "#445976", buildingLine = "#5a7094",
@@ -10395,178 +10390,104 @@ internal val CONTRAST_DARK = DarkPalette(
     hillShadow = "#141c27", hillHighlight = "#5a7094", hillExaggeration = 0.4f,
 )
 
-internal fun applyDark(style: StyleLayers, p: DarkPalette = MODERN_DARK) {
-    style.getLayer("background")?.setProperties(PropertyFactory.backgroundColor(p.land))
-    style.getLayer("water")?.setProperties(PropertyFactory.fillColor(p.water))
-    style.getLayer("waterway_river")?.setProperties(PropertyFactory.lineColor(p.water))
-    // Vegetation clearly lighter than the land (the Google app's dark is a teal green).
-    style.getLayer("park")?.setProperties(PropertyFactory.fillColor(p.green), PropertyFactory.fillOpacity(1f))
-    style.getLayer("landcover_grass")?.setProperties(PropertyFactory.fillColor(p.green), PropertyFactory.fillOpacity(0.9f))
-    style.getLayer("landcover_wood")?.setProperties(PropertyFactory.fillColor(p.green), PropertyFactory.fillOpacity(0.95f))
-    listOf("road_minor", "road_secondary_tertiary", "road_link",
-        "bridge_street", "bridge_secondary_tertiary", "bridge_link").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(p.minor))
+private val MODERN_LIGHT = MapPalette(
+    land = "#f5f3f3", water = "#90daee", green = "#c3f1d5", pitch = "#a8e5c1",
+    minor = "#d8e0e7", service = "#cfd9e3", major = "#abbcd6", motorway = "#9eb4d2",
+    building = "#f0eded", buildingLine = "#e0e2e5",
+    other = "#f5f3f3", commercial = "#f8f0de", plaza = "#eceef0",
+    label = "#3c4043", halo = "#ffffff", trails = "#8cd5b7", bike = "#007b8b",
+    hillShadow = "#6b7280", hillHighlight = "#ffffff", hillExaggeration = 0.32f,
+)
+
+private val AMOLED = MapPalette(
+    land = "#000000", water = "#04080C", green = "#050E0A", pitch = "#050E0A",
+    minor = "#1A1D22", service = "#111418", major = "#22262C", motorway = "#22262C",
+    building = "#0A0C0F", buildingLine = "#14171A",
+    other = "#000000", commercial = "#000000", plaza = "#0A0C0F",
+    label = "#D0D4DC", halo = "#000000", trails = "#1A3A28", bike = "#0D2D36",
+    hillShadow = "#000000", hillHighlight = "#1A2030", hillExaggeration = 0.3f,
+)
+
+// Set each property directly, including AMOLED's overrides of the night palette.
+private fun StyleLayers.applyPalette(p: MapPalette) {
+    val day = p === MODERN_LIGHT
+    val black = p === AMOLED
+    fun fill(id: String, color: String, alpha: Float = 1f) {
+        getLayer(id)?.setProperties(PropertyFactory.fillColor(color), PropertyFactory.fillOpacity(alpha))
     }
-    // Alleys, driveways and service roads are a darker tier than residential streets.
-    listOf("road_service_track", "bridge_service_track").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(p.service))
+    getLayer("background")?.setProperties(PropertyFactory.backgroundColor(p.land))
+    getLayer("water")?.setProperties(PropertyFactory.fillColor(p.water))
+    for (id in listOf("waterway_river", "waterway_other", "waterway_tunnel")) {
+        getLayer(id)?.setProperties(PropertyFactory.lineColor(p.water))
     }
-    listOf("road_trunk_primary", "bridge_trunk_primary").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(p.major))
-    }
-    listOf("road_motorway", "road_motorway_link", "bridge_motorway", "bridge_motorway_link").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(p.motorway))
-    }
-    // Casings blend into the night land so roads are clean (no hard outline), like
-    // Google dark; the lighter road fills still read against the dark land.
-    listOf("road_motorway_casing", "road_motorway_link_casing", "road_trunk_primary_casing",
-        "road_secondary_tertiary_casing", "road_minor_casing", "road_link_casing", "road_service_track_casing",
-        "bridge_motorway_casing", "bridge_trunk_primary_casing", "bridge_secondary_tertiary_casing",
-        "bridge_street_casing", "bridge_link_casing").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(p.land))
-    }
-    // Buildings a touch lighter than the land plus a lit edge, so they read in dark mode
-    // instead of melting into the ground (same reasoning as the light path).
-    style.getLayer("building")?.setProperties(
-        PropertyFactory.fillColor(p.building),
-        PropertyFactory.fillOutlineColor(p.buildingLine),
+    getLayer("park")?.setProperties(
+        PropertyFactory.fillColor(p.green), PropertyFactory.fillOutlineColor(p.green), PropertyFactory.fillOpacity(1f),
     )
-    style.getLayer("building")?.setMinZoom(16f) // Google-like: footprints only when zoomed in close (~250ft scale)
-    style.getLayer("building")?.setMaxZoom(24f) // re-open the maxzoom:14 clamp (see light path, which was collapsing the flat fill to empty)
-    style.getLayer("building-3d")?.setProperties(
-        PropertyFactory.fillExtrusionColor(p.building),
-        PropertyFactory.fillExtrusionOpacity(1f),
-    )
-    applyBuilding3dGeometry(style)
-    // Greens we keep as-is; every OTHER landuse/landcover fill (commercial, school,
-    // retail, industrial, sand, ...) must go dark too, or it stays a jarring cream
-    // patch in dark mode.
-    // pitch/track keep their OWN color (the sports-field accent set beside the vela-pitch
-    // twin below): the neutralize loop covered them and hid the tint.
-    val greens = setOf("park", "landcover_grass", "landcover_wood", "landuse_pitch", "landuse_track")
-    style.layers.forEach { layer ->
-        when {
-            layer is SymbolLayer -> layer.setProperties(
-                PropertyFactory.textColor(p.label),
-                PropertyFactory.textHaloColor(p.halo),
-                // Road names get a WIDER halo than the 1.1 blanket: the dotted walk line and
-                // the route line run right under them, and at 1.1 the text drowned in the dots.
-                // The halo is the "underlay tint"; Google does the same.
-                PropertyFactory.textHaloWidth(if (layer.id.startsWith("highway-name")) 1.9f else 1.1f),
-            )
-            layer is FillLayer && layer.id !in greens &&
-                (layer.id.startsWith("landuse") || layer.id.startsWith("landcover")) ->
-                layer.setProperties(PropertyFactory.fillColor(p.other), PropertyFactory.fillOpacity(0.5f))
-        }
+    val opaque = day || black
+    fill("landcover_grass", p.green, if (opaque) 1f else 0.9f)
+    fill("landcover_wood", p.green, if (opaque) 1f else 0.95f)
+    if (day) paintRoads(p.land, p.minor, p.service, p.major, p.motorway, "#c7d0d7",
+        tunnelMinor = "#e2e8ee", tunnelMajor = "#becce0", tunnelMotorway = "#b4c5dc")
+    else paintRoads(p.land, p.minor, p.service, p.major, p.motorway, if (black) "#14181E" else "#283750")
+
+    getLayer("building")?.apply {
+        setProperties(PropertyFactory.fillColor(p.building), PropertyFactory.fillOutlineColor(p.buildingLine))
+        minZoom = 16f
+        maxZoom = 24f
     }
-    // Street names in BOLD (Google boldens them): a dedicated pass AFTER the blanket loop so
-    // only the road-name layers get the Bold stack, not every label.
-    listOf("highway-name-path", "highway-name-minor", "highway-name-major").forEach {
-        style.getLayer(it)?.setProperties(
-            PropertyFactory.textField(roadLabelTextField()), // romanize for a Latin-script UI (issue #184)
-            PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+    getLayer("building-3d")?.setProperties(PropertyFactory.fillExtrusionColor(p.building), PropertyFactory.fillExtrusionOpacity(1f))
+    applyBuilding3dGeometry(this)
+
+    val greens = setOf("landcover_grass", "landcover_wood", "landuse_pitch", "landuse_track")
+    fun SymbolLayer.label(width: Float, ink: String = p.label) = setProperties(
+        PropertyFactory.textColor(ink), PropertyFactory.textHaloColor(p.halo), PropertyFactory.textHaloWidth(width),
+    )
+    (getLayer("label_other") as? SymbolLayer)?.apply {
+        if (day) setProperties(PropertyFactory.textHaloColor(p.halo), PropertyFactory.textHaloWidth(1.4f))
+        setProperties(
+            PropertyFactory.textFont(arrayOf("Noto Sans Regular")), PropertyFactory.textSize(districtSize()),
+            PropertyFactory.textColor(if (day) "#5f6368" else "#9aa0a6"),
+            PropertyFactory.textLetterSpacing(0.08f),
         )
     }
-    // Drop the wetland fern-hatch + pedestrian-plaza patterns (flat, like Google dark).
-    style.getLayer("vela-wetland")?.setProperties(PropertyFactory.fillColor(p.green), PropertyFactory.fillOpacity(0.9f))
-    style.getLayer("vela-plaza")?.setProperties(PropertyFactory.fillColor(p.plaza))
-    style.getLayer("vela-commercial")?.setProperties(PropertyFactory.fillColor(p.commercial), PropertyFactory.fillOpacity(1f)) // twin exists for light
-    style.getLayer("vela-pitch")?.setProperties(PropertyFactory.fillColor(p.pitch), PropertyFactory.fillOpacity(1f)) // sports fields
-    listOf("landuse_pitch", "landuse_track").forEach { // Liberty's own pitch layers sit ABOVE the twin and covered it
-        style.getLayer(it)?.setProperties(PropertyFactory.fillColor(p.pitch), PropertyFactory.fillOpacity(1f))
+    for (layer in layers) {
+        if (layer !is FillLayer && (day || layer !is SymbolLayer)) continue
+        val id = layer.id
+        if (!day && layer is SymbolLayer) layer.label(
+            if (id.startsWith("highway-name")) 1.8f else 1.2f,
+            if (id == "label_other" && !black) "#9aa0a6" else p.label,
+        )
+        if (layer is FillLayer && id !in greens && (id.startsWith("landuse") || id.startsWith("landcover"))) {
+            if (day) layer.setProperties(PropertyFactory.fillColor(p.other))
+            else layer.setProperties(PropertyFactory.fillColor(p.other), PropertyFactory.fillOpacity(if (black) 1f else 0.5f))
+        }
     }
-    style.getLayer("vela-trails")?.setProperties(PropertyFactory.lineColor(p.trails)) // park foot trails
-    style.getLayer("vela-bikeroutes")?.setProperties(PropertyFactory.lineColor(p.bike)) // bike teal, lightened for the dark land
-    // Airports: Liberty's aeroway layers carry light-map colors (a pale area, near-white runways)
-    // and no pass reached them, so every airport drew as a light block on the dark map.
-    style.getLayer("aeroway_fill")?.setProperties(PropertyFactory.fillColor(p.commercial), PropertyFactory.fillOpacity(1f))
-    listOf("aeroway_runway", "aeroway_taxiway").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(p.service))
+    for (id in listOf("highway-name-path", "highway-name-minor", "highway-name-major")) {
+        (getLayer(id) as? SymbolLayer)?.apply {
+            setProperties(PropertyFactory.textField(roadLabelTextField()), PropertyFactory.textFont(arrayOf("Noto Sans Regular")))
+            if (day) label(1.8f)
+        }
     }
-    // Terrain relief for the night palette: deep shadows and a cool highlight so ridges catch
-    // a little moonlight (a touch stronger than light).
-    style.getLayer(HILLSHADE_LAYER)?.setProperties(
+    if (day) for (id in listOf("label_city_capital", "label_city", "label_town", "label_village")) {
+        (getLayer(id) as? SymbolLayer)?.label(1.5f)
+    }
+    fill("vela-wetland", if (black) p.land else p.green, if (opaque) 1f else 0.9f)
+    getLayer("vela-plaza")?.setProperties(PropertyFactory.fillColor(p.plaza))
+    fill("vela-commercial", p.commercial)
+    for (id in listOf("vela-pitch", "landuse_pitch", "landuse_track")) fill(id, p.pitch)
+    getLayer("vela-trails")?.setProperties(PropertyFactory.lineColor(p.trails))
+    getLayer("vela-bikeroutes")?.setProperties(PropertyFactory.lineColor(p.bike))
+    if (day) fill("landuse_school", p.building) else {
+        fill("aeroway_fill", if (black) p.building else p.commercial)
+        for (id in listOf("aeroway_runway", "aeroway_taxiway")) {
+            getLayer(id)?.setProperties(PropertyFactory.lineColor(if (black) p.minor else p.service))
+        }
+    }
+    getLayer(HILLSHADE_LAYER)?.setProperties(
         PropertyFactory.hillshadeExaggeration(p.hillExaggeration),
         PropertyFactory.hillshadeShadowColor(arrayOf(p.hillShadow)),
         PropertyFactory.hillshadeHighlightColor(arrayOf(p.hillHighlight)),
-        PropertyFactory.hillshadeAccentColor(p.hillShadow),
-    )
-}
-
-/**
- * AMOLED / true-black map palette: layers pure-black #000000 land, water, dark-gray road network,
- * and pure-black halos on top of [applyDark] so every layer applyDark themes that applyAmoled does
- * not touch (boundaries, rail, aeroways, campus fills, untouched labels) inherits the dark styling
- * instead of falling back to Liberty's light defaults.
- * Called from applyMapTheme when ThemeMode.AMOLED is active.
- */
-internal fun applyAmoled(style: StyleLayers) {
-    applyDark(style)
-
-    val black = "#000000"
-    style.getLayer("background")?.setProperties(PropertyFactory.backgroundColor(black))
-    style.getLayer("water")?.setProperties(PropertyFactory.fillColor("#04080C"))
-    style.getLayer("waterway_river")?.setProperties(PropertyFactory.lineColor("#04080C"))
-    style.getLayer("park")?.setProperties(PropertyFactory.fillColor("#050E0A"), PropertyFactory.fillOpacity(1f))
-    style.getLayer("landcover_grass")?.setProperties(PropertyFactory.fillColor("#050E0A"), PropertyFactory.fillOpacity(1f))
-    style.getLayer("landcover_wood")?.setProperties(PropertyFactory.fillColor("#050E0A"), PropertyFactory.fillOpacity(1f))
-    listOf("road_minor", "road_secondary_tertiary", "road_link",
-        "bridge_street", "bridge_secondary_tertiary", "bridge_link").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#1A1D22"))
-    }
-    listOf("road_service_track", "bridge_service_track").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#111418"))
-    }
-    listOf("road_trunk_primary", "bridge_trunk_primary").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#22262C"))
-    }
-    listOf("road_motorway", "road_motorway_link", "bridge_motorway", "bridge_motorway_link").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#22262C"))
-    }
-    // Casings are pure black so road edges vanish against the land — maximizes pixel-off area.
-    listOf("road_motorway_casing", "road_motorway_link_casing", "road_trunk_primary_casing",
-        "road_secondary_tertiary_casing", "road_minor_casing", "road_link_casing", "road_service_track_casing",
-        "bridge_motorway_casing", "bridge_trunk_primary_casing", "bridge_secondary_tertiary_casing",
-        "bridge_street_casing", "bridge_link_casing").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor(black))
-    }
-    style.getLayer("building")?.setProperties(
-        PropertyFactory.fillColor("#0A0C0F"),
-        PropertyFactory.fillOutlineColor("#14171A"),
-    )
-    style.getLayer("building-3d")?.setProperties(
-        PropertyFactory.fillExtrusionColor("#0A0C0F"),
-    )
-    val greens = setOf("park", "landcover_grass", "landcover_wood", "landuse_pitch", "landuse_track")
-    style.layers.forEach { layer ->
-        when {
-            layer is SymbolLayer -> layer.setProperties(
-                PropertyFactory.textColor("#D0D4DC"),
-                PropertyFactory.textHaloColor(black),
-            )
-            layer is FillLayer && layer.id !in greens &&
-                (layer.id.startsWith("landuse") || layer.id.startsWith("landcover")) ->
-                layer.setProperties(PropertyFactory.fillColor(black), PropertyFactory.fillOpacity(1f))
-        }
-    }
-    style.getLayer("vela-wetland")?.setProperties(PropertyFactory.fillColor(black), PropertyFactory.fillOpacity(1f))
-    style.getLayer("vela-plaza")?.setProperties(PropertyFactory.fillColor("#0A0C0F"))
-    style.getLayer("vela-commercial")?.setProperties(PropertyFactory.fillColor(black), PropertyFactory.fillOpacity(1f))
-    style.getLayer("vela-pitch")?.setProperties(PropertyFactory.fillColor("#050E0A"), PropertyFactory.fillOpacity(1f))
-    listOf("landuse_pitch", "landuse_track").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.fillColor("#050E0A"), PropertyFactory.fillOpacity(1f))
-    }
-    style.getLayer("vela-trails")?.setProperties(PropertyFactory.lineColor("#1A3A28"))
-    style.getLayer("vela-bikeroutes")?.setProperties(PropertyFactory.lineColor("#0D2D36"))
-    style.getLayer("aeroway_fill")?.setProperties(PropertyFactory.fillColor("#0A0C0F"), PropertyFactory.fillOpacity(1f))
-    listOf("aeroway_runway", "aeroway_taxiway").forEach {
-        style.getLayer(it)?.setProperties(PropertyFactory.lineColor("#1A1D22"))
-    }
-    style.getLayer(HILLSHADE_LAYER)?.setProperties(
-        PropertyFactory.hillshadeExaggeration(0.3f),
-        PropertyFactory.hillshadeShadowColor(arrayOf(black)),
-        PropertyFactory.hillshadeHighlightColor(arrayOf("#1A2030")),
-        PropertyFactory.hillshadeAccentColor(black),
+        PropertyFactory.hillshadeAccentColor(if (day) "#9aa0a6" else p.hillShadow),
     )
 }
 
@@ -11473,6 +11394,25 @@ private fun applyGpxTrack(style: Style, context: android.content.Context, track:
     )
 }
 
+private fun buildAmbientFeatureCollection(ambientPois: List<MapMarker>): FeatureCollection {
+    val sortStep = SymbolSort.step()
+    return FeatureCollection.fromFeatures(
+        // Most prominent first: places that share a sort key place in this order.
+        ambientPois.withIndex().sortedByDescending { it.value.prominence }.map { (i, m) ->
+            Feature.fromGeometry(Point.fromLngLat(m.location.lng, m.location.lat)).apply {
+                val group = PoiIcons.groupFor(m.name, m.category, m.placeType)
+                addStringProperty("name", m.name)
+                addStringProperty("icon", "vela-poi-$group")
+                m.houseNumber?.let { addStringProperty("hn", it) } // the fuel-lot rule's tie-break
+                addStringProperty("dotColor", PoiIcons.colorFor(group)) // mini-dot tier tint
+                addNumberProperty(AMBIENT_INDEX_PROP, i)
+                addNumberProperty("sort", SymbolSort.key(m.prominence, sortStep))
+                addNumberProperty("prominence", m.prominence)
+            }
+        },
+    )
+}
+
 private fun applyData(
     map: org.maplibre.android.maps.MapLibreMap,
     style: Style,
@@ -11751,73 +11691,34 @@ private fun applyData(
         lastAppliedMarkers = markers
     }
 
-    // Ambient Google POIs → category-dot features (icon = vela-poi-<group>, label = name, prominence).
-    // Deferred while a camera flight is in the air (AUDIT FIX 6, see flightDepth) - the gate
-    // stays stale so the first recomposition after landing uploads the full set.
-    if (ambientPois != lastAppliedAmbient && flightDepth[0] == 0) {
-        fun uploadAmbient() {
-            // Every Google place goes up as-is: in Both mode Google's copy wins a twin, so there is
-            // nothing to drop here. Hiding the OPEN twins is a separate, debounced pass
-            // (hideOpenTwins below) - running the map queries inline made every streamed partial
-            // result pay for them on the main thread (up to 119 ms, a dozen times per settle in
-            // downtown Davis, 2026-09-16). The index property stays the list index, so a tap
-            // still opens the right place.
-            val ambientFc = FeatureCollection.fromFeatures(
-                ambientPois.mapIndexedNotNull { i, m ->
-                    Feature.fromGeometry(Point.fromLngLat(m.location.lng, m.location.lat)).apply {
-                        val group = PoiIcons.groupFor(m.name, m.category, m.placeType)
-                        addStringProperty("name", m.name)
-                        addStringProperty("icon", "vela-poi-$group")
-                        m.houseNumber?.let { addStringProperty("hn", it) } // the fuel-lot rule's tie-break
-                        addStringProperty("dotColor", PoiIcons.colorFor(group)) // mini-dot tier tint
-                        addNumberProperty(AMBIENT_INDEX_PROP, i)
-                        // Collision priority must be STABLE across the streamed partial paints: it used
-                        // to be the list index, and the pool RE-RANKS as search terms land, so the same
-                        // place's priority changed on every upload and the whole layer's placement
-                        // reshuffled - icons visibly consolidated and popped into each other on a cold
-                        // load (user 2026-07-14). Prominence is a property of the PLACE (identical in
-                        // every upload), so priorities hold still while the set grows; the index only
-                        // breaks ties between equally prominent places. Lower sort key places first.
-                        addNumberProperty("sort", (10.0 - m.prominence) * 1000.0 + i)
-                        // Prominence drives data-driven icon/text size on the layer (anchors read bigger).
-                        addNumberProperty("prominence", m.prominence)
-                    }
-                },
-            )
-            style.getSourceAs<GeoJsonSource>(AMBIENT_SRC)?.setGeoJson(ambientFc)
-        }
-        uploadAmbient()
-        lastAppliedAmbient = ambientPois
-        // Both mode, second pass: Google's answer can land while the open places tiles for the
-        // new zoom are still loading (a search fly-in, a fast zoom), and then both the drawn and
-        // the loaded queries above come back empty, nothing is dropped, and every open pin gets
-        // a Google twin (the strip mall test, 2026-09-15). Re-run the same dedupe once the tiles
-        // have had two seconds, on the same list; a newer list cancels it. setGeoJson on an
-        // identical collection is cheap next to the fan-out that produced it.
-        ambientRedo[0]?.let { ambientRedoHandler.removeCallbacks(it) }
-        ambientRedo2[0]?.let { ambientRedoHandler.removeCallbacks(it) }
-        if (style.sources.any { it.id.startsWith("vela-places-src-") }) {
-            val pois = ambientPois
-            fun pass() { if (lastAppliedAmbient === pois && style.isFullyLoaded && flightDepth[0] == 0) hideOpenTwins(map, style, pois, ambientClosedNow) { id -> openPlaceClosedCb(id) } }
-            // Still moving, or nothing of the map can be seen (MapHidden) or was a moment ago, when
-            // nobody would see what it hides: try again later (a newer list cancels this).
-            fun stillOrLater(slot: Array<Runnable?>, self: Runnable): Boolean {
-                val now = android.os.SystemClock.uptimeMillis()
-                val hidden = MapHidden.now && AmbientDials.holdHidden()
-                if (hidden) twinHiddenMs[0] = now
-                val still = now - maxOf(lastCameraMoveMs[0], twinHiddenMs[0])
-                if (still >= TWIN_PASS_STILL_MS) return true
-                slot[0] = self
-                ambientRedoHandler.postDelayed(self, if (hidden) TWIN_PASS_HIDDEN_POLL_MS else TWIN_PASS_STILL_MS - still)
-                return false
+    if (ambientPois != lastScheduledAmbient) {
+        lastScheduledAmbient = ambientPois
+        ambientApplyJob?.cancel()
+        val pois = ambientPois
+        ambientApplyJob = ambientApplyScope.launch {
+            val ambientFc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                buildAmbientFeatureCollection(pois)
             }
-            lateinit var early: Runnable
-            lateinit var late: Runnable
-            early = Runnable { ambientRedo[0] = null; if (stillOrLater(ambientRedo, early)) pass() }
-            late = Runnable { ambientRedo2[0] = null; if (stillOrLater(ambientRedo2, late)) pass() }
-            ambientRedo[0] = early; ambientRedo2[0] = late
-            ambientRedoHandler.postDelayed(early, 400)  // after the streamed partials settle
-            ambientRedoHandler.postDelayed(late, 2000)  // open icons that rendered late
+            if (pois.isNotEmpty()) waitForMapPause(250L) { flightDepth[0] > 0 }
+            if (!style.isFullyLoaded || map.style !== style || lastScheduledAmbient !== pois) return@launch
+            style.getSourceAs<GeoJsonSource>(AMBIENT_SRC)?.setGeoJson(ambientFc)
+            // Repeat after slower tiles arrive. A new list or style cancels both passes.
+            if (style.sources.any { it.id.startsWith("vela-places-src-") }) {
+                for (waitMs in listOf(400L, 2000L)) launch {
+                    kotlinx.coroutines.delay(waitMs)
+                    while (style.isFullyLoaded && map.style === style) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        val hidden = MapHidden.now && AmbientDials.holdHidden()
+                        if (hidden) twinHiddenMs[0] = now
+                        val still = now - maxOf(lastCameraMoveMs[0], twinHiddenMs[0])
+                        if (still >= TWIN_PASS_STILL_MS && flightDepth[0] == 0) {
+                            hideOpenTwins(map, style, pois, ambientClosedNow) { id -> openPlaceClosedCb(id) }
+                            break
+                        }
+                        kotlinx.coroutines.delay(if (hidden || flightDepth[0] > 0) TWIN_PASS_HIDDEN_POLL_MS else TWIN_PASS_STILL_MS - still)
+                    }
+                }
+            }
         }
     }
 
@@ -11901,8 +11802,20 @@ private fun applyData(
     // route is active so route-overview zoom (z11-12) still shows its cameras (issue #131 dead-band).
     // The browse/route floor applies to the CLUSTERED flock layer (the low-zoom face of that
     // feature; detail layers stay pinned at FLOCK_DETAIL_ZOOM) and to the speed-camera layer.
-    style.getLayer(FLOCK_CLUSTER_LAYER)?.setMinZoom(if (route.isEmpty()) 13f else 11f)
-    style.getLayer(SPEEDCAM_LAYER)?.setMinZoom(if (route.isEmpty()) 13f else 11f)
+    val camFloorEmpty = route.isEmpty()
+    if (camFloorEmpty != lastCamFloorRouteEmpty) {
+        val floor = if (camFloorEmpty) 13f else 11f
+        val fade = ZoomFades.rise(floor)
+        (style.getLayer(FLOCK_CLUSTER_LAYER) as? SymbolLayer)?.apply {
+            setMinZoom(floor)
+            setProperties(PropertyFactory.iconOpacity(fade))
+        }
+        (style.getLayer(SPEEDCAM_LAYER) as? SymbolLayer)?.apply {
+            setMinZoom(floor)
+            setProperties(PropertyFactory.iconOpacity(fade))
+        }
+        lastCamFloorRouteEmpty = camFloorEmpty
+    }
 
     // ALPR/Flock cameras → icon features (identity-gated like the controls). Empty when the layer's
     // off or zoomed out, which clears the source. Two uploads per change, both built from the same
@@ -12017,7 +11930,9 @@ private fun applyData(
         // ticker owns the source it feeds the SAME eased values through here, so an unchanged
         // pair is genuinely a no-op; a nav→browse transition always differs and repaints.
         val meBrg = bearing ?: 0f
-        if (me != lastAppliedMe || meBrg != lastAppliedMeBearing) {
+        val prevBrg = lastAppliedMeBearing
+        val brgChanged = prevBrg == null || kotlin.math.abs(((meBrg - prevBrg + 540f) % 360f) - 180f) >= if (navMode) 0.1f else 1.5f
+        if (me != lastAppliedMe || brgChanged) {
             val meFc = if (me != null) {
                 FeatureCollection.fromFeature(
                     Feature.fromGeometry(Point.fromLngLat(me.lng, me.lat)).apply {
@@ -12619,21 +12534,21 @@ internal fun stopKind(modes: List<String>): String {
 }
 
 private fun transitStopBitmap(): Bitmap {
-    val s = 40
+    val s = 38
     val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
     val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
-    val blue = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1A73E8.toInt() } // transit blue
+    val slate = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF4A6276.toInt() } // compact Google Maps slate stop badge
     val cx = s / 2f
     c.drawCircle(cx, cx, cx - 1.5f, white) // rim
-    c.drawCircle(cx, cx, cx - 3.5f, blue)
+    c.drawCircle(cx, cx, cx - 3.5f, slate)
     // Bus glyph in white: body, windshield band, wheels.
-    val body = android.graphics.RectF(12f, 11f, 28f, 26f)
-    c.drawRoundRect(body, 3.5f, 3.5f, white)
-    val band = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = blue.color }
-    c.drawRect(14f, 15f, 26f, 20.5f, band) // window band
-    c.drawCircle(15.5f, 27.5f, 2.2f, white) // wheels
-    c.drawCircle(24.5f, 27.5f, 2.2f, white)
+    val body = android.graphics.RectF(11.5f, 10.5f, 26.5f, 24.5f)
+    c.drawRoundRect(body, 3.2f, 3.2f, white)
+    val band = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = slate.color }
+    c.drawRect(13.5f, 14f, 24.5f, 19.2f, band) // window band
+    c.drawCircle(15f, 26f, 2.0f, white) // wheels
+    c.drawCircle(23f, 26f, 2.0f, white)
     return bmp
 }
 

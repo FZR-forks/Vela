@@ -69,7 +69,9 @@ object PoiIcons {
      *  through this flag; ensureResultIcon's on-demand pins pick it up live too. */
     @Volatile var satellite: Boolean = false
 
-    private fun backing(onImagery: Boolean = satellite): Int = Color.parseColor(if (onImagery) "#FFFFFF" else "#9AA0A6")
+    /** Teardrop backing rim: pure white on both vector maps and satellite imagery, matching Google
+     *  Maps' clean white-rimmed POI pins across light and dark themes. */
+    private fun backing(@Suppress("UNUSED_PARAMETER") onImagery: Boolean = satellite): Int = Color.WHITE
 
     /**
      * The `vela-poi-<group>` markers for a map drawn at [densityDpi] that is not the phone's (the
@@ -596,18 +598,17 @@ object PoiIcons {
                     // Rank the collision by the tile's `rank` (lower = more prominent), which matches
                     // symbol-sort-key order (lower is placed first = wins the slot). So a Safeway (low
                     // rank) beats a tiny tenant inside it (high rank) instead of arbitrary tile order.
-                    PropertyFactory.symbolSortKey(Expression.get("rank")),
+                    PropertyFactory.symbolSortKey(SymbolSort.byRank()),
                     // Label placement MATCHES the ambient Google-POI layer exactly (variable anchor:
                     // prefer left-of-icon at a tight 1.4-em gap, fall back to under-icon on collision).
                     // These OSM layers show whenever ambient ISN'T (fresh area pre-fetch, offline, nav,
                     // search) — the old fixed -2.6 offset here was the "state where labels are too far
                     // from the icon until they re-render" (the re-render = ambient taking over).
                     PropertyFactory.textVariableAnchor(
-                        // Four slots like the ambient layer: left/right/below/above the icon, so a
-                        // crowded block keeps its labels instead of dropping them (see VelaMapView).
+                        // Two slots (matching vela-places): halves symbol collision work per POI
+                        // during active zooms while keeping left/right fallback on crowded blocks.
                         arrayOf(
                             Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_LEFT,
-                            Property.TEXT_ANCHOR_TOP, Property.TEXT_ANCHOR_BOTTOM,
                         ),
                     ),
                     PropertyFactory.textRadialOffset(1.4f),
@@ -637,14 +638,13 @@ object PoiIcons {
                 layer.setProperties(
                     PropertyFactory.iconImage(icon),
                     PropertyFactory.iconSize(0.8f),
-                    PropertyFactory.symbolSortKey(Expression.get("rank")),
+                    PropertyFactory.symbolSortKey(SymbolSort.byRank()),
                     // Same tight variable-anchor placement as the poi_r* layers above / the ambient layer.
                     PropertyFactory.textVariableAnchor(
-                        // Four slots like the ambient layer: left/right/below/above the icon, so a
-                        // crowded block keeps its labels instead of dropping them (see VelaMapView).
+                        // Two slots (matching vela-places): halves symbol collision work per POI
+                        // during active zooms while keeping left/right fallback on crowded blocks.
                         arrayOf(
                             Property.TEXT_ANCHOR_RIGHT, Property.TEXT_ANCHOR_LEFT,
-                            Property.TEXT_ANCHOR_TOP, Property.TEXT_ANCHOR_BOTTOM,
                         ),
                     ),
                     PropertyFactory.textRadialOffset(1.4f),
