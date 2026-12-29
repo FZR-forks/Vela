@@ -69,7 +69,9 @@ object PoiIcons {
      *  through this flag; ensureResultIcon's on-demand pins pick it up live too. */
     @Volatile var satellite: Boolean = false
 
-    private fun backing(onImagery: Boolean = satellite): Int = Color.parseColor(if (onImagery) "#FFFFFF" else "#9AA0A6")
+    /** Teardrop backing rim: pure white on both vector maps and satellite imagery, matching Google
+     *  Maps' clean white-rimmed POI pins across light and dark themes. */
+    private fun backing(@Suppress("UNUSED_PARAMETER") onImagery: Boolean = satellite): Int = Color.WHITE
 
     /**
      * The `vela-poi-<group>` markers for a map drawn at [densityDpi] that is not the phone's (the
@@ -103,14 +105,14 @@ object PoiIcons {
     const val STOP_METRO_IMG = "vela-transit-stop-metro"
     const val STOP_TRAIN_IMG = "vela-transit-stop-train"
 
-    /** A 40 px station badge: white rim, transit-blue rounded square, a white Material glyph. */
-    private fun stopBadge(tf: Typeface, codepoint: Int): Bitmap {
+    /** A 40 px station badge: white rim, rounded square fill, and a white Material glyph. */
+    private fun stopBadge(tf: Typeface, codepoint: Int, fillHex: String = "#1967D2"): Bitmap {
         val s = 40
         val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val cx = s / 2f
         c.drawRoundRect(android.graphics.RectF(1.5f, 1.5f, s - 1.5f, s - 1.5f), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-        c.drawRoundRect(android.graphics.RectF(3.5f, 3.5f, s - 3.5f, s - 3.5f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A73E8") })
+        c.drawRoundRect(android.graphics.RectF(3.5f, 3.5f, s - 3.5f, s - 3.5f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor(fillHex) })
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = tf
             color = Color.WHITE
